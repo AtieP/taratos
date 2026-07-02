@@ -1,0 +1,28 @@
+From 2799f4807830b20428b4ce46a87dd9247a0253cb Mon Sep 17 00:00:00 2001
+From: Daniel Paziyski <danielpaziyski@gmail.com>
+Date: Thu, 2 Jul 2026 17:19:32 +0200
+Subject: [PATCH] Convert NL to NL + CR
+
+---
+ src/flanterm.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/flanterm.c b/src/flanterm.c
+index 7053b69..1969da5 100644
+--- a/src/flanterm.c
++++ b/src/flanterm.c
+@@ -629,9 +629,9 @@ static bool execute_c0(struct flanterm_context *ctx, uint8_t c) {
+             ctx->get_cursor_pos(ctx, &x, &y);
+             if (y == ctx->scroll_bottom_margin - 1) {
+                 ctx->scroll(ctx);
+-                ctx->set_cursor_pos(ctx, x, y);
++                ctx->set_cursor_pos(ctx, 0, y);
+             } else if (y < ctx->rows - 1) {
+-                ctx->set_cursor_pos(ctx, x, y + 1);
++                ctx->set_cursor_pos(ctx, 0, y + 1);
+             }
+             return true;
+         case '\r':
+-- 
+2.54.0
+

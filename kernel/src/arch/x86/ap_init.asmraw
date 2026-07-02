@@ -1,0 +1,136 @@
+;
+;     Copyright (C) 2026  Daniel Paziyski
+;
+;     This program is free software; you can redistribute it and/or modify
+;     it under the terms of the GNU General Public License as published by
+;     the Free Software Foundation; either version 2 of the License, or
+;     (at your option) any later version.
+;
+;     This program is distributed in the hope that it will be useful,
+;     but WITHOUT ANY WARRANTY; without even the implied warranty of
+;     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;     GNU General Public License for more details.
+;
+;     You should have received a copy of the GNU General Public License along
+;     with this program; if not, see <https://www.gnu.org/licenses/>.
+;
+
+; AP init code
+
+bits 16
+org 0x1000
+
+ap_begin:
+        jmp 0x00:setup_protected_mode
+setup_protected_mode:
+
+        cli
+        cld
+
+        lgdt [cs:gdtr]
+
+        mov eax, cr0
+        or al, 1                                ; PE
+        mov cr0, eax
+
+        jmp 0x08:setup_long_mode
+
+bits 32
+setup_long_mode:
+        mov eax, 0x10
+        mov ds, ax
+        mov es, ax
+        mov fs, ax
+        mov gs, ax
+        mov ss, ax
+
+        mov eax, cr4
+        or eax, (1 << 4) | (1 << 5) | (1 << 7)  ; PSE, PAE, PGE
+        mov cr4, eax
+
+        mov eax, pml4
+        mov cr3, eax
+
+        mov ecx, 0xc0000080                     ; EFER
+        rdmsr
+        or eax, (1 << 11) | (1 << 8)            ; NXE, LME
+        wrmsr
+
+        mov eax, cr0
+        or eax, 1 << 31                         ; PG
+        mov cr0, eax
+
+        jmp 0x18:long_mode
+
+bits 64
+long_mode:
+        mov rax, 0x20
+        mov ds, rax
+        mov es, rax
+        mov fs, rax
+        mov gs, rax
+        mov ss, rax
+        mov rsp, stack
+
+        mov rax, [rel kernel_cr3]
+        mov cr3, rax
+
+        mov rax, [rel stack_idx]
+.cas_loop:
+        lea rbx, [rax + 1]
+        lock cmpxchg [rel stack_idx], rbx
+        jne .cas_loop
+
+        mov rbx, [rel stacks_ptr]
+        mov rsp, [rbx + rax * 8]
+
+        mov rax, [rel cpu_init_fn]
+        lea rdi, [rel ap_trampoline_data]
+        call rax
+        
+        hlt
+
+gdt:
+        dq 0                    ; Null entry
+        dq 0x00cf9b000000ffff   ; 32-bit code
+        dq 0x00cf93000000ffff   ; 32-bit data
+        dq 0x00af9b000000ffff   ; 64-bit code
+        dq 0x00cf93000000ffff   ; 64-bit data
+
+gdtr:
+        dw gdtr - gdt - 1
+        dd gdt
+
+times 4096 - (8 * 7) - ($ - ap_begin) db 0
+
+; 0x2000 - (8 * 7)
+ap_trampoline_data:
+up_bitmap: dq 0
+cpu_init_fn: dq 0
+kernel_cr3: dq 0
+stacks_ptr: dq 0
+stack_idx: dq 0
+apic_ids: dq 0
+apic_ids_count: dd 0
+padding: dd 0
+
+times 4096 - ($ - ap_begin) db 0
+
+; 0x2000
+        times 4096 db 0
+stack:
+; 0x3000
+identity_map:
+        ; Just identity map the first 2MB of memory from the start
+pml4:
+        dq 0x4000 | (1 << 1) | (1 << 0)
+        times 4096 - ($ - pml4) db 0
+; 0x4000
+pml3:
+        dq 0x5000 | (1 << 1) | (1 << 0)
+        times 4096 - ($ - pml3) db 0
+; 0x5000
+pml2:
+        dq 0 | (1 << 7) | (1 << 1) | (1 << 0)
+        times 4096 - ($ - pml2) db 0
+

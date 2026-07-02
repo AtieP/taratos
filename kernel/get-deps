@@ -1,0 +1,76 @@
+#! /bin/sh
+
+# Copyright (C) 2022-2026 Mintsuki and contributors.
+
+# Permission to use, copy, modify, and/or distribute this software for any
+# purpose with or without fee is hereby granted.
+
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+# REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+# FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+# INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+# LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+# OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+# PERFORMANCE OF THIS SOFTWARE.
+
+set -e
+
+srcdir="$(dirname "$0")"
+test -z "$srcdir" && srcdir=.
+
+cd "$srcdir"
+
+clone_repo_commit() {
+    if test -d "$2/.git"; then
+        git -C "$2" reset --hard
+        git -C "$2" clean -fd
+        if ! git -C "$2" -c advice.detachedHead=false checkout $3; then
+            rm -rf "$2"
+        fi
+    else
+        if test -d "$2"; then
+            echo "error: '$2' is not a Git repository" 1>&2
+            exit 1
+        fi
+    fi
+    if ! test -d "$2"; then
+        git clone $1 "$2"
+        if ! git -C "$2" -c advice.detachedHead=false checkout $3; then
+            rm -rf "$2"
+            exit 1
+        fi
+    fi
+}
+
+rm -f .deps-obtained
+
+clone_repo_commit \
+    https://github.com/osdev0/freestanding-c-hdrs.git \
+    freestanding-c-hdrs \
+    38fed4e1e3365733ddbfa03b0a28936243ad31e9
+
+clone_repo_commit \
+    https://github.com/osdev0/cc-runtime.git \
+    cc-runtime \
+    dae79833b57a01b9fd3e359ee31def69f5ae899b
+
+clone_repo_commit \
+    https://github.com/Limine-Bootloader/limine-protocol.git \
+    limine-protocol \
+    80ef54bed402b8c0b672a707c1df4c532f3428ad
+
+clone_repo_commit \
+    https://github.com/mintsuki/flanterm.git \
+    Flanterm \
+    e231edd0e508022521c8233392aabc8ce5c9b242
+
+cd Flanterm && git am ../Flanterm-0001-Convert-NL-to-NL-CR.patch && cd ..
+
+clone_repo_commit \
+    https://github.com/UltraOS/uACPI.git \
+    uACPI \
+    9c9b26d6291a1cdd9014cc5bb6b03e596697cbfd
+
+touch .deps-obtained
+
+printf "\nDependencies obtained successfully.\n"

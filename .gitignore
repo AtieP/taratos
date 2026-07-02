@@ -1,0 +1,8 @@
+/limine
+/edk2-ovmf
+*.iso
+*.hdd
+*.txt
+a
+test.sh
+.vscode/

@@ -1,0 +1,43 @@
+;
+;     Copyright (C) 2026  Daniel Paziyski
+;
+;     This program is free software; you can redistribute it and/or modify
+;     it under the terms of the GNU General Public License as published by
+;     the Free Software Foundation; either version 2 of the License, or
+;     (at your option) any later version.
+;
+;     This program is distributed in the hope that it will be useful,
+;     but WITHOUT ANY WARRANTY; without even the implied warranty of
+;     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;     GNU General Public License for more details.
+;
+;     You should have received a copy of the GNU General Public License along
+;     with this program; if not, see <https://www.gnu.org/licenses/>.
+;
+
+bits 16
+org 0xf000
+
+main:
+    mov ax, cs
+    mov ds, ax
+    mov si, str
+    mov dx, 0xe9
+
+.loop:
+    lodsb
+    test al, al
+    jz .halt
+    out dx, al
+    jmp .loop
+
+.halt:
+    hlt
+
+str: db "Hello world, from guest real mode!",0x0a,0x0d,0x00
+
+times 4096 - 16 - ($ - $$) db 0
+
+reset_vector:
+    jmp 0xf000:main
+    times 16 - ($ - reset_vector) db 0
