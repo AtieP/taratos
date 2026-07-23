@@ -6,6 +6,8 @@
 # -- Project information -----------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#project-information
 
+import os
+
 project = 'taratos'
 copyright = '%Y, Daniel Paziyski'
 author = 'Daniel Paziyski'
@@ -31,3 +33,10 @@ breathe_projects = {
 }
 
 breathe_default_project = 'taratos'
+
+## -- GitHub actions ---------------------------------------------------------
+
+if os.environ.get("GITHUB_ACTIONS"):
+        html_baseurl = "https://atiep.github.io/taratos/"
+else:
+        pass

@@ -1,0 +1,59 @@
+name: Documentation
+
+on:
+  push:
+    branches:
+      - main
+
+env:
+  DOC_DIR: docs/
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+    env:
+      GITHUB_ACTIONS: 1
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Sphinx
+        run: sudo apt-get install python3-sphinx
+
+      - name: Install Doxygen
+        run: sudo apt-get install doxygen
+
+      - name: Install Breathe
+        run: pip install -U breathe
+
+      - name: Generate XMLs from source code with Doxygen
+        working-directory: ${{ env.DOC_DIR }}
+        run: doxygen Doxyfile
+
+      - name: Build HTMLs from RST and Doxygen XMLs using Sphinx
+        working-directory: ${{ env.DOC_DIR }}
+        run: make html
+
+      - name: Upload HTML files into GitHub pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ env.DOC_DIR }}/_build/html
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy documentation to GitHub pages
+        id: deployment
+        uses: actions/deploy-pages@v4
