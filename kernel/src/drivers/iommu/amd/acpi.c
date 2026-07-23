@@ -315,8 +315,6 @@ process_40h_entry_device_entries(struct amd_iommu *iommu, void *ivdb)
                                 /* Applies to all devices */
                                 struct acpi_ivhd_device_entry_4 *ent = ptr;
                                 iommu->pci_info_all_info_present = true;
-                                iommu->pci_info_all_info.addr_start = ent->device_id;
-                                iommu->pci_info_all_info.addr_end = ent->device_id;
                                 iommu->pci_info_all_info.setting = ent->dte_setting;
                                 i += 4;
                                 break;

@@ -126,7 +126,7 @@ arch_set_stack_and_jump(void *stack, void *target)
 {
         asm volatile(
                 "mov %0, %%rsp\n\t"
-                "jmp %1\n\t"
+                "jmp *%1\n\t"
                 :: "r"(stack), "r"(target)
         );
 }

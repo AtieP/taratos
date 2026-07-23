@@ -125,7 +125,7 @@ struct amd_iommu_special_device_fw_info {
         struct dlist_node node;
 };
 
-
+struct amd_iommu_dte;
 struct amd_iommu {
         struct iommu iommu;
 
@@ -144,7 +144,7 @@ struct amd_iommu {
         u64 mmio_base_address;
         void *mmio;
 
-        void *device_table;
+        struct amd_iommu_dte *device_table;
         u64 device_table_base_address;
 
         void *event_log;
@@ -152,13 +152,15 @@ struct amd_iommu {
         u64 event_log_head;
         u64 event_log_tail;
         u64 event_log_size;
-        
+
         spinlock_t command_buffer_lock;
         void *command_buffer;
         u64 command_buffer_base_address;
         u64 command_buffer_size;
         spinlock_t command_buffer_wait_requests_lock;
         struct dlist_node command_buffer_wait_requests;
+
+        atomic_uint_t domain_id_counter;
 
         void *gvapic_log;
         u64 gvapic_log_base_address;
@@ -203,6 +205,28 @@ struct amd_iommu {
 #define AMD_IOMMU_MMIO_GUEST_VAPIC_LOG_TAIL     0x2048
 
 /* Device table entry bits */
+#define AMD_IOMMU_DTE_LINT1_PASS_MASK                   0x01ULL
+#define AMD_IOMMU_DTE_LINT1_PASS_SHIFT                  191ULL
+#define AMD_IOMMU_DTE_LINT0_PASS_MASK                   0x01ULL
+#define AMD_IOMMU_DTE_LINT0_PASS_SHIFT                  190ULL
+#define AMD_IOMMU_DTE_INTCTL_INT_TARGET_ABORT           0ULL
+#define AMD_IOMMU_DTE_INTCTL_INT_UNMAPPED               1ULL
+#define AMD_IOMMU_DTE_INTCTL_INT_REMAP                  2ULL
+#define AMD_IOMMU_DTE_INTCTL_MASK                       0x03ULL
+#define AMD_IOMMU_DTE_INTCTL_SHIFT                      188ULL
+#define AMD_IOMMU_DTE_HPTMODE_MASK                      0x01ULL
+#define AMD_IOMMU_DTE_HPTMODE_SHIFT                     187ULL
+#define AMD_IOMMU_DTE_NMI_PASS_MASK                     0x01ULL
+#define AMD_IOMMU_DTE_NMI_PASS_SHIFT                    186ULL
+#define AMD_IOMMU_DTE_EXT_INT_PASS_MASK                 0x01ULL
+#define AMD_IOMMU_DTE_EXT_INT_PASS_SHIFT                185ULL
+#define AMD_IOMMU_DTE_INIT_PASS_MASK                    0x01ULL
+#define AMD_IOMMU_DTE_INIT_PASS_SHIFT                   184ULL
+#define AMD_IOMMU_DTE_GUEST_PAGING_MODE_5               1ULL
+#define AMD_IOMMU_DTE_GUEST_PAGING_MODE_4               0ULL
+#define AMD_IOMMU_DTE_GUEST_PAGING_MODE_MASK            0x03ULL
+#define AMD_IOMMU_DTE_GUEST_PAGING_MODE_SHIFT           182ULL
+#define AMD_IOMMU_DTE_INTERRUPT_TRP_MASK                0x3fffffffffffULL
 #define AMD_IOMMU_DTE_INTERRUPT_TRP_SHIFT               134ULL
 #define AMD_IOMMU_DTE_IG_MASK                           0x01ULL
 #define AMD_IOMMU_DTE_IG_SHIFT                          133ULL
@@ -210,7 +234,7 @@ struct amd_iommu {
 #define AMD_IOMMU_DTE_INTTABLEN_SHIFT                   129ULL
 #define AMD_IOMMU_DTE_IV_MASK                           0x01ULL
 #define AMD_IOMMU_DTE_IV_SHIFT                          128ULL
-#define AMD_IOMMU_DTE_GCR3_TFP_HI_MASK                  0x1fffffULL
+#define AMD_IOMMU_DTE_GCR3_TRP_HI_MASK                  0x1fffffULL
 #define AMD_IOMMU_DTE_GCR3_TRP_HI_SHIFT                 107ULL
 #define AMD_IOMMU_DTE_SATS_MASK                         0x01ULL
 #define AMD_IOMMU_DTE_SATS_SHIFT                        106ULL
@@ -483,6 +507,15 @@ struct amd_iommu {
 #define AMD_IOMMU_STATUS_PPROVRFLWEARLYB                (1 << 17)
 #define AMD_IOMMU_STATUS_PPROVRFLWEARLY                 (1 << 18)
 
+#define AMD_IOMMU_PT_P                                  (1ULL << 0)
+#define AMD_IOMMU_PT_NEXT_LEVEL_SHIFT                   9ULL
+#define AMD_IOMMU_PT_NEXT_LEVEL_MASK                    0x07
+#define AMD_IOMMU_PT_IR                                 (1ULL << 61)
+#define AMD_IOMMU_PT_IW                                 (1ULL << 62)
+#define AMD_IOMMU_PT_ADDR_MASK                          0xffffffffff000ULL                  
+
+#define AMD_IOMMU_GCR3_V                                (1ULL << 0)
+
 static inline void
 amd_iommu_mmio_writeq(struct amd_iommu *iommu, unsigned int offset, u64 value)
 {
@@ -532,11 +565,137 @@ void amd_iommu_mmio_updateq(struct amd_iommu *iommu, unsigned int offset, unsign
                           reg4##_SHIFT, reg4##_MASK, value4)
 
 
+void amd_iommu_dte_commit(struct device *device);
+void amd_iommu_dte_update_raw(struct device *device, unsigned int n, ...);
+
+#define amd_iommu_dte_update(device, ...)       \
+        amd_iommu_dte_update_raw(device,        \
+                sizeof((unsigned long long[]) {__VA_ARGS__}) / sizeof(unsigned long long) / 3,  \
+                ##__VA_ARGS__                                                                   \
+        ) 
+
+#define amd_iommu_dte_update_one(device, reg, value)      \
+        amd_iommu_dte_update(device, reg##_SHIFT, reg##_MASK, value)
+
+#define amd_iommu_dte_update_two(device, reg1, value1, reg2, value2)    \
+        amd_iommu_dte_update(device, reg1##_SHIFT, reg1##_MASK, value1, \
+                             reg2##_SHIFT, reg2##_MASK, value2)
+
+#define amd_iommu_dte_update_three(device, reg1, value1, reg2, value2, reg3, value3)    \
+        amd_iommu_dte_update(device, reg1##_SHIFT, reg1##_MASK, value1,                 \
+                             reg2##_SHIFT, reg2##_MASK, value2,                         \
+                             reg3##_SHIFT, reg3##_MASK, value3)
+
+#define amd_iommu_dte_update_four(device, reg1, value1, reg2, value2, reg3, value3, reg4, value4)       \
+        amd_iommu_dte_update(device, reg1##_SHIFT, reg1##_MASK, value1,                                 \
+                             reg2##_SHIFT, reg2##_MASK, value2,                                         \
+                             reg3##_SHIFT, reg3##_MASK, value3,                                         \
+                             reg4##_SHIFT, reg4##_MASK, value4)
+
+#define amd_iommu_dte_update_five(device, reg1, value1, reg2, value2, reg3, value3, reg4, value4, reg5, value5)       \
+        amd_iommu_dte_update(device, reg1##_SHIFT, reg1##_MASK, value1,                                 \
+                             reg2##_SHIFT, reg2##_MASK, value2,                                         \
+                             reg3##_SHIFT, reg3##_MASK, value3,                                         \
+                             reg4##_SHIFT, reg4##_MASK, value4,                                         \
+                             reg5##_SHIFT, reg5##_MASK, value5)
+
+#define amd_iommu_dte_update_six(device, reg1, value1, reg2, value2, reg3, value3, reg4, value4, reg5, value5, reg6, value6)    \
+        amd_iommu_dte_update(device, reg1##_SHIFT, reg1##_MASK, value1,                                 \
+                             reg2##_SHIFT, reg2##_MASK, value2,                                         \
+                             reg3##_SHIFT, reg3##_MASK, value3,                                         \
+                             reg4##_SHIFT, reg4##_MASK, value4,                                         \
+                             reg5##_SHIFT, reg5##_MASK, value5,                                         \
+                             reg6##_SHIFT, reg6##_MASK, value6)
+
+#define amd_iommu_dte_update_seven(device, reg1, value1, reg2, value2, reg3, value3, reg4, value4, reg5, value5, reg6, value6, reg7, value7)    \
+        amd_iommu_dte_update(device, reg1##_SHIFT, reg1##_MASK, value1,                                 \
+                             reg2##_SHIFT, reg2##_MASK, value2,                                         \
+                             reg3##_SHIFT, reg3##_MASK, value3,                                         \
+                             reg4##_SHIFT, reg4##_MASK, value4,                                         \
+                             reg5##_SHIFT, reg5##_MASK, value5,                                         \
+                             reg6##_SHIFT, reg6##_MASK, value6,                                         \
+                             reg7##_SHIFT, reg7##_MASK, value7)
+
+#define amd_iommu_dte_update_eight(device, reg1, value1, reg2, value2, reg3, value3, reg4, value4, reg5, value5, reg6, value6, reg7, value7, reg8, value8)    \
+        amd_iommu_dte_update(device, reg1##_SHIFT, reg1##_MASK, value1,                                 \
+                             reg2##_SHIFT, reg2##_MASK, value2,                                         \
+                             reg3##_SHIFT, reg3##_MASK, value3,                                         \
+                             reg4##_SHIFT, reg4##_MASK, value4,                                         \
+                             reg5##_SHIFT, reg5##_MASK, value5,                                         \
+                             reg6##_SHIFT, reg6##_MASK, value6,                                         \
+                             reg7##_SHIFT, reg7##_MASK, value7,                                         \
+                             reg8##_SHIFT, reg8##_MASK, value8)
+
+
 int amd_iommu_discover(void);
 struct amd_iommu *amd_iommu_find(unsigned int pci_address);
 struct amd_iommu *amd_iommu_alloc(void);
 
 void amd_iommu_setup(struct amd_iommu *iommu);
+
+
+struct amd_iommu_command_invalidate_devtab_entry {
+        u16 device_id;
+        u16 rsvd0;
+        u16 rsvd1;
+        u8 rsvd2;
+        u8 command;
+        u32 rsvd3;
+        u32 rsvd4;
+};
+
+
+static inline void
+amd_iommu_command_invalidate_devtab_entry(struct amd_iommu_command_invalidate_devtab_entry *cmd,
+                                          u16 device_id)
+{
+        memset(cmd, 0, sizeof(*cmd));
+        cmd->device_id = device_id;
+        cmd->command = 0x02 << 4;
+}
+
+
+struct amd_iommu_command_invalidate_iommu_pages {
+        u32 pasid;      /* 0:19 used only */
+        u16 domain_id;
+        u8 rsdv0;
+        u8 command;
+        u32 address_low_flags;
+        u32 address_high;
+};
+
+
+/*
+ * - address must be aligned to size.
+ */
+static inline void
+amd_iommu_command_invalidate_iommu_pages(struct amd_iommu_command_invalidate_iommu_pages *cmd,
+                                         u64 address, size_t size, u16 domain_id,
+                                         bool invalidate_directories,
+                                         bool nested, u32 pasid)
+{
+        memset(cmd, 0, sizeof(*cmd));
+        if (nested) {
+                cmd->pasid = pasid;
+                cmd->address_low_flags |= 0x04; /* GN: guest/nested */
+        }
+        cmd->domain_id = domain_id;
+        cmd->command = 0x03 << 4;
+        cmd->address_low_flags |= (u32) address;
+        cmd->address_high = address >> 32;
+        if (size != PAGE_SIZE) {
+                cmd->address_low_flags |= 0x01; /* S: size */
+                if (size <= 0x100000000) {
+                        cmd->address_low_flags |= ((size - 1) >> 1) & ~0xfffU;
+                } else {
+                        cmd->address_low_flags |= 0xffffffff << 12;
+                        cmd->address_high |= ((size - 0x100000000ULL - 1) >> 1);
+                }
+        }
+        if (invalidate_directories) {
+                cmd->address_low_flags |= 0x02; /* PDE: page directory entries */
+        }
+}
 
 
 struct amd_iommu_command_completion_wait {
@@ -545,6 +704,7 @@ struct amd_iommu_command_completion_wait {
         u32 store_data_lo;
         u32 store_data_hi;
 };
+
 
 static inline void
 amd_iommu_command_completion_wait(struct amd_iommu_command_completion_wait *cmd, u64 addr, u64 data,
@@ -556,8 +716,6 @@ amd_iommu_command_completion_wait(struct amd_iommu_command_completion_wait *cmd,
         cmd->store_data_hi = (data >> 32) & 0xffffffff;
 }
 
-static_assert(sizeof(struct amd_iommu_command_completion_wait) == 16);
-
 
 struct amd_iommu_command_invalidate_iommu_all {
         u32 rsvd0;
@@ -568,6 +726,7 @@ struct amd_iommu_command_invalidate_iommu_all {
         u32 rsvd5;
 };
 
+
 static inline void
 amd_iommu_command_invalidate_iommu_all(struct amd_iommu_command_invalidate_iommu_all *cmd)
 {
@@ -575,43 +734,66 @@ amd_iommu_command_invalidate_iommu_all(struct amd_iommu_command_invalidate_iommu
         cmd->command = 0x08 << 4;
 }
 
-static_assert(sizeof(struct amd_iommu_command_invalidate_iommu_all) == 16);
-
 
 union amd_iommu_command {
+        struct amd_iommu_command_invalidate_devtab_entry invalidate_devtab_entry;
+        struct amd_iommu_command_completion_wait completion_wait;
         struct amd_iommu_command_invalidate_iommu_all invalidate_iommu_all;
 };
+
+
+static_assert(sizeof(union amd_iommu_command) == 16);
 
 
 void amd_iommu_command_send(struct amd_iommu *iommu, void *command);
 void amd_iommu_command_wait(struct amd_iommu *iommu);
 void amd_iommu_invalidate_all(struct amd_iommu *iommu);
-void amd_iommu_invalidate_iotlbs(struct amd_iommu *iommu);
 
 
-struct amd_iommu_pasid_data {
-        unsigned int pasid;
-        paddr_t gcr3;
+struct amd_iommu_dma_domain_passthrough {
 };
 
 
-struct amd_iommu_group_data {
-        unsigned int domain_id;
-
+struct amd_iommu_dma_domain_translated {
         paddr_t page_table_root_pointer_address;
         void *page_table_root_pointer;
+        unsigned int page_table_levels;
+};
 
-        struct dlist_node pasid_data;
+
+struct amd_iommu_dma_domain_double_translated {
+        paddr_t page_table_root_pointer_address;
+        void *page_table_root_pointer;
+        unsigned int page_table_levels;
+
         unsigned int pasid_levels;
+        unsigned int guest_paging_levels;
         paddr_t gcr3_address;
         void *gcr3;
 };
 
+struct amd_iommu_dma_domain_data {
+        unsigned int domain_id;
 
-struct amd_iommu_device_data {
+        union {
+                struct amd_iommu_dma_domain_passthrough passthrough;
+                struct amd_iommu_dma_domain_translated translated;
+                struct amd_iommu_dma_domain_double_translated double_translated;
+        };
+};
+
+struct amd_iommu_dte {
         union {
                 u64 dte[4];
                 u128 dte128[2];
         };
+};
+
+static_assert(sizeof(struct amd_iommu_dte) == 32);
+
+
+struct amd_iommu_device_data {
+        unsigned int dte_idx;
+        struct amd_iommu_dte dte_cur, dte_old;
 };
 

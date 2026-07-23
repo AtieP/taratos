@@ -125,7 +125,13 @@ address_space_current_handle_fault(struct address_space_fault *fault)
         }
 
         if (as == &kernel_address_space && user_range) {
-                panic("mm: Kernel task is attempting to access user memory\n");
+                if (fault->fault_addr <= PAGE_SIZE) {
+                        panic("mm: Kernel task is accessing a null pointer (%p) at (%p)\n",
+                              fault->fault_addr, fault->fault_pc);
+                } else {
+                        panic("mm: Kernel task is attempting to access user memory (%p) at (%p)\n",
+                              fault->fault_addr, fault->fault_pc);
+                }
         }
 
         address_space_lock(as);

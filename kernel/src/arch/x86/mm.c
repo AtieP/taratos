@@ -246,19 +246,19 @@ mem_map_pre_cb(unsigned int level, u64 *ent, vaddr_t vaddr, struct mem_map_data 
                 map->paddr += PAGE_SIZE;
                 return PML_ITER_GO_NEXT_ADDR;
         } else if (level == 2
-                   && (vaddr % (1 << PML2_IDX_SHIFT) == 0)
-                   && (paddr % (1 << PML2_IDX_SHIFT) == 0)
-                   && (min_align_up(vaddr, map->vend, PML2_IDX_SHIFT) % (1 << PML2_IDX_SHIFT) == 0)) {
+                   && (vaddr % (1U << PML2_IDX_SHIFT) == 0)
+                   && (paddr % (1U << PML2_IDX_SHIFT) == 0)
+                   && (min_align_up(vaddr, map->vend, PML2_IDX_SHIFT) % (1U << PML2_IDX_SHIFT) == 0)) {
                 *ent = paddr | map->flags | PAGE_ENT_PSE;
-                map->paddr += 1 << PML2_IDX_SHIFT;
+                map->paddr += 1U << PML2_IDX_SHIFT;
                 return PML_ITER_GO_NEXT_ADDR;
         } else if (level == 3
-                   && (vaddr % (1 << PML3_IDX_SHIFT) == 0)
-                   && (paddr % (1 << PML3_IDX_SHIFT) == 0)
-                   && (min_align_up(vaddr, map->vend, PML3_IDX_SHIFT) % (1 << PML3_IDX_SHIFT) == 0
+                   && (vaddr % (1U << PML3_IDX_SHIFT) == 0)
+                   && (paddr % (1U << PML3_IDX_SHIFT) == 0)
+                   && (min_align_up(vaddr, map->vend, PML3_IDX_SHIFT) % (1U << PML3_IDX_SHIFT) == 0
                    && cpu_1gb_pages_available)) {
                 *ent = paddr | map->flags | PAGE_ENT_PSE;
-                map->paddr += 1 << PML3_IDX_SHIFT;
+                map->paddr += 1U << PML3_IDX_SHIFT;
                 return PML_ITER_GO_NEXT_ADDR;
         }
 

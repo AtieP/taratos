@@ -232,7 +232,7 @@ struct page {
          *                the object cache where the
          * @slab_info: for pages used in the object cache allocators, pointer to
          *             the slab where the objects in this page belong to.
-         * 
+         * @free_page_directory_node: used when freeing page directories.
          */
         union {
                 /* Used by the buddy allocator */
@@ -247,6 +247,10 @@ struct page {
                 struct {
                         struct object_cache *object_cache;
                         struct slab_info *slab_info;
+                };
+                /* Used by page table freeing code */
+                struct {
+                        struct dlist_node free_page_directory_node;
                 };
         };
 } __align(sizeof(u64));

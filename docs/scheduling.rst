@@ -1,6 +1,10 @@
-===================
-Scheduling overview
-===================
+##########
+Scheduling
+##########
+
+************
+Introduction
+************
 
 The scheduler is the component responsible for determining which task should be
 executing in a given moment in a CPU, and is also responsible for allocating tasks
@@ -20,9 +24,9 @@ and are ordered in the following way from highest to lowest priority:
 #. POSIX Real Time - FIFO (First in-first out) scheduler
 #. POSIX Real Time - RR (Round-robin) scheduler
 
--------------------------------
+*******************************
 RMS (Rate monotonic scheduling)
--------------------------------
+*******************************
 
 Rate monotonic scheduling is a periodic scheduler, mostly found in hard real-time
 systems.
@@ -52,10 +56,9 @@ For an outline of other schedulability tests for RMS and the proof of the previo
 statement, as well for the specific details of the implementation in the kernel, see
 `kernel/src/sched/rms.c`.
 
-
------------------------------------------------------
+*****************************************************
 POSIX Real Time - FIFO (First in-first out) scheduler
------------------------------------------------------
+*****************************************************
 
 Tasks using this scheduler have a single parameter: priority.
 
@@ -66,10 +69,9 @@ latter, it is kept at the head.
 
 The implementation can be found at `kernel/src/sched/posix_rt.c`.
 
-
---------------------------------------------
+********************************************
 POSIX Real Time - RR (Round-robin) scheduler
---------------------------------------------
+********************************************
 
 Tasks using this scheduler have a single parameter: priority.
 
@@ -80,4 +82,3 @@ is enqueued to the tail of its priority list, while in the latter, it is kept
 at the head.
 
 The implementation can be found at `kernel/src/sched/posix_rt_c`.
-

@@ -38,7 +38,8 @@
 struct iommu_ops amd_iommu_ops;
 struct dlist_node amd_iommu_list;
 
-static unsigned int amd_iommu_domain_id;
+static_assert(PAGE_SIZE == 4096);
+static_assert(HUGE_PAGE_SIZE == 1 * 1024 * 1024 * 1024);
 
 
 static void
@@ -161,10 +162,95 @@ amd_iommu_mmio_updateq(struct amd_iommu *iommu, unsigned int offset, unsigned in
                 value = va_arg(v, u64);
 
                 data &= ~(mask << shift);
-                data |= ((value & mask) << shift);
+                data |= (value & mask) << shift;
         }
 
+        va_end(v);
+
         amd_iommu_mmio_writeq(iommu, offset, data);
+}
+
+
+/*
+ * Updates a DTE entry.
+ * The variadic arguments are expected to be tuples of shift, mask, value.
+ */
+void
+amd_iommu_dte_update_raw(struct device *device, unsigned int n, ...)
+{
+        va_list v;
+        u64 shift, mask, value, *data;
+        struct amd_iommu_device_data *iommu_device = device->iommu_private_data;
+        struct amd_iommu_dte *dte = &iommu_device->dte_cur;
+
+        va_start(v, n);
+
+        while (n--) {
+                shift = va_arg(v, u64);
+                mask = va_arg(v, u64);
+                value = va_arg(v, u64);
+
+                if (shift < 64) {
+                        data = &dte->dte[0];
+                } else if (shift < 128) {
+                        shift -= 64;
+                        data = &dte->dte[1];
+                } else if (shift < 192) {
+                        shift -= 128;
+                        data = &dte->dte[2];
+                } else if (shift < 256) {
+                        shift -= 192;
+                        data = &dte->dte[3];
+                } else {
+                        panic("amd_iommu: invalid shift %llx\n", shift);
+                }
+
+                *data &= ~(mask << shift);
+                *data |= (value & mask) << shift;
+        }
+
+        va_end(v);
+}
+
+
+static unsigned int
+amd_iommu_domain_id_get(struct amd_iommu *amd_iommu)
+{
+        unsigned int ret;
+
+        ret = atomic_fetch_inc(&amd_iommu->domain_id_counter, memory_order_relaxed);
+        if (ret == 65536) {
+                panic("amd_iommu: exhausted Domain IDs\n");
+        }
+
+        return ret;
+}
+
+
+/*
+ * Does not call amd_iommu_command_wait.
+ */
+void
+amd_iommu_dte_commit(struct device *device)
+{
+        struct amd_iommu_device_data *iommu_data = device->iommu_private_data;
+        struct amd_iommu *iommu = device->iommu_group->iommu->private_data;
+        struct amd_iommu_dte *dte = &iommu->device_table[iommu_data->dte_idx];
+        struct amd_iommu_command_invalidate_devtab_entry cmd;
+
+        writeq(&dte->dte[3], iommu_data->dte_cur.dte[3]);
+        writeq(&dte->dte[2], iommu_data->dte_cur.dte[2]);
+        arch_cmpxchg128(&dte->dte128[0], dte->dte128[0], iommu_data->dte_cur.dte128[0]);
+
+        iommu_data->dte_old = iommu_data->dte_cur;
+
+        /*
+         * In some cases, it is not necessary to invalidate the devtab entry,
+         * but QEMU forces us to do so...
+         */
+
+        amd_iommu_command_invalidate_devtab_entry(&cmd, iommu_data->dte_idx);
+        amd_iommu_command_send(iommu, &cmd);
 }
 
 
@@ -281,12 +367,40 @@ amd_iommu_irq_handle_completion_wait(struct amd_iommu *iommu, u64 status)
 }
 
 
+/* TODO: clean up this. */
 static void
 amd_iommu_irq_handle_event_log(struct amd_iommu *iommu, u64 status)
 {
         if (status & AMD_IOMMU_STATUS_EVENTLOGINT) {
-                amd_iommu_mmio_writeq(iommu, AMD_IOMMU_MMIO_STATUS, AMD_IOMMU_STATUS_EVENTLOGINT);
                 print("amd_iommu: Event log interrupt\n");
+                        amd_iommu_mmio_writeq(iommu, AMD_IOMMU_MMIO_STATUS, AMD_IOMMU_STATUS_EVENTLOGINT);
+
+                u64 head = amd_iommu_mmio_readq(iommu, AMD_IOMMU_MMIO_EVENT_LOG_HEAD),
+                tail = amd_iommu_mmio_readq(iommu, AMD_IOMMU_MMIO_EVENT_LOG_TAIL);
+                while (head != tail) {
+                        u32 datum = readd(iommu->event_log + head + 4);
+                        print("---- event is %llx\n", datum>>28);
+                        if ((datum>>28) == 2) {
+                                print("io page fault: address %llx\n", readq(iommu->event_log + head + 8));
+                                print("io page fault: device id %hx\n", readw(iommu->event_log + head + 0));
+                                print("io page fault: %s%s%s%s%s%s%s%s%s\n",
+                                        datum&(1<<24)?"TransationReq ":"TransaCtionReq ",
+                                        datum&(1<<23)?"Non-zeroReserved ":"InvalidLevel ",
+                                        datum&(1<<22)?"NoPerm ":"YesPerm ",
+                                        datum&(1<<21)?"Write ":"Read ",
+                                        datum&(1<<20)?"Present":"NonPresent ",
+                                        datum&(1<<19)?"InterruptReq ":"MemoryReq ",
+                                        datum&(1<<18)?"User ":"Supervisor ",
+                                        datum&(1<<17)?"NX ":"NoPASIDNX ",
+                                        datum&(1<<16)?"GVA ":"GPA ");
+                                if (datum&(1<<16))
+                                        print("io page fault: pasid %hu\n", (u16)datum);
+                        }
+                        head += 16;
+                        head %= iommu->event_log_size;
+                        amd_iommu_mmio_writeq(iommu, AMD_IOMMU_MMIO_EVENT_LOG_HEAD, head);
+                        tail = amd_iommu_mmio_readq(iommu, AMD_IOMMU_MMIO_EVENT_LOG_TAIL);
+                }
         }
 }
 
@@ -511,8 +625,6 @@ amd_iommu_guest_translation_setup(struct amd_iommu *iommu)
 static int
 amd_iommu_guest_vapic_setup(struct amd_iommu *iommu)
 {
-        struct pci_capability *cap;
-
         if (iommu->features.gvapic_supported) {
                 iommu->gvapic_log_size = 64 * 1024;
                 iommu->gvapic_log_base_address = pages_alloc_phys(4, PAGES_ALLOC_KERNEL_ZERO);
@@ -675,6 +787,7 @@ amd_iommu_msi_setup(struct amd_iommu *iommu)
 static void
 amd_iommu_msix_setup(struct amd_iommu *iommu)
 {
+        (void) iommu;
         print("todo: MSI-X setup\n");
 }
 
@@ -741,7 +854,7 @@ amd_iommu_pci_device_fw_info_find(struct amd_iommu *iommu, struct amd_iommu_pci_
                 ret = dlist_entry(node, struct amd_iommu_pci_device_fw_info, node);
 
                 if ((alias && ret->alias && ret->alias_start <= address && address <= ret->alias_end)
-                    || (ret->addr_start <= address && ret->addr_end)) {
+                    || (ret->addr_start <= address && address <= ret->addr_end)) {
                         return ret;
                 }
 
@@ -757,7 +870,6 @@ amd_iommu_device_check_pci(struct iommu *iommu, struct device *device)
 {
         struct amd_iommu *amd_iommu = iommu->private_data;
         struct pci_device *pci_device = device->bus_data;
-        struct amd_iommu_pci_device_fw_info *pci_dev_info;
 
         if (pci_sbdf_seg(pci_device->address) != pci_sbdf_seg(amd_iommu->pci_address)) {
                 return -ERROR_INVALID_VALUE;
@@ -773,7 +885,6 @@ amd_iommu_device_check_pci(struct iommu *iommu, struct device *device)
         } else {
                 return -ERROR_INVALID_VALUE;
         }
-
 }
 
 
@@ -789,6 +900,59 @@ amd_iommu_device_check(struct iommu *iommu, struct device *device)
 }
 
 
+static inline unsigned int
+pci_device_to_dte_idx(struct pci_device *device)
+{
+        return (pci_sbdf_bus(device->address) << 8)
+                | (pci_sbdf_dev(device->address) << 3)
+                | (pci_sbdf_fn(device->address));
+}
+
+
+static void
+amd_iommu_device_setup_apply_settings(struct amd_iommu *iommu, struct device *device, u8 setting)
+{
+        struct pci_device *pci_device;
+
+        if (setting & AMD_IOMMU_DEVICE_SETTING_INITPASS) {
+                amd_iommu_dte_update_one(device, AMD_IOMMU_DTE_INIT_PASS, 1);
+        }
+
+        if (setting & AMD_IOMMU_DEVICE_SETTING_EXTINTPASS) {
+                amd_iommu_dte_update_one(device, AMD_IOMMU_DTE_EXT_INT_PASS, 1);
+        }
+
+        if (setting & AMD_IOMMU_DEVICE_SETTING_NMIPASS) {
+                amd_iommu_dte_update_one(device, AMD_IOMMU_DTE_NMI_PASS, 1);
+        }
+
+        if ((((setting & AMD_IOMMU_DEVICE_SETTING_ATCPERMIT)) && iommu->features.ats_supported)
+            || (device->bus == &pci_bus && (pci_device = device->bus_data, pci_device->ats_supported))) {
+                amd_iommu_dte_update_one(device, AMD_IOMMU_DTE_I, 1);
+        }
+
+        if (setting & AMD_IOMMU_DEVICE_SETTING_LINT0_PASS) {
+                amd_iommu_dte_update_one(device, AMD_IOMMU_DTE_LINT0_PASS, 1);
+        }
+
+        if (setting & AMD_IOMMU_DEVICE_SETTING_LINT1_PASS) {
+                amd_iommu_dte_update_one(device, AMD_IOMMU_DTE_LINT1_PASS, 1);
+        }
+
+        if (setting) {
+                amd_iommu_dte_commit(device);
+                amd_iommu_command_wait(iommu);
+        }
+}
+
+
+static struct amd_iommu_device_data *
+amd_iommu_device_data_alloc(void)
+{
+        return malloc(sizeof(struct amd_iommu_device_data), OBJECT_ALLOC_ZERO);
+}
+
+
 static int
 amd_iommu_device_setup_pci(struct device *device)
 {
@@ -796,10 +960,35 @@ amd_iommu_device_setup_pci(struct device *device)
         struct iommu *iommu = iommu_group->iommu;
         struct amd_iommu *amd_iommu = iommu->private_data;
         struct pci_device *pci_device = device->bus_data;
-        bool settings_applies;
+        struct amd_iommu_pci_device_fw_info *fw_info;
+        struct amd_iommu_device_data *iommu_data;
 
         if (amd_iommu->pci_info_all_info_present) {
-                
+                fw_info = &amd_iommu->pci_info_all_info;
+        } else {
+                fw_info = amd_iommu_pci_device_fw_info_find(amd_iommu, nullptr,
+                        pci_sbdf(0,
+                                pci_sbdf_bus(pci_device->address),
+                                pci_sbdf_dev(pci_device->address),
+                                pci_sbdf_fn(pci_device->address)), false);
+        }
+
+        if (!fw_info) {
+                panic("amd_iommu: fw info gone for PCI SBDF %x\n", pci_device->address);
+        }
+
+        iommu_data = amd_iommu_device_data_alloc();
+        if (!iommu_data) {
+                print("amd_iommu: could not allocate data for PCI SBDF %x\n",
+                      pci_device->address);
+                return -ERROR_OUT_OF_MEMORY;
+        }
+
+        device->iommu_private_data = iommu_data;
+        iommu_data->dte_idx = pci_device_to_dte_idx(pci_device);
+
+        if (fw_info->alias) {
+                amd_iommu_device_setup_apply_settings(amd_iommu, device, fw_info->setting);
         }
 
         return 0;
@@ -821,18 +1010,798 @@ amd_iommu_device_setup(struct device *device)
 static int
 amd_iommu_group_setup(struct iommu_group *iommu_group)
 {
-        struct iommu *iommu = iommu_group->iommu;
-        struct amd_iommu_group_data *amd_iommu_group = malloc(sizeof(struct amd_iommu_group_data),
-                                                              OBJECT_ALLOC_ZERO);
-        if (!amd_iommu_group) {
+        (void) iommu_group;
+        return 0;
+}
+
+
+static bool
+valid_range(unsigned int levels, unsigned long long addr, size_t size)
+{
+        /* overflow check */
+        if (addr + size < addr) {
+                return false;
+        }
+
+        if (levels >= 6) {
+                return true;
+        }
+
+        if ((addr + size - 1) >> (levels * 9 + 12)) {
+                return false;
+        }
+
+        return true;
+}
+
+
+static const unsigned int level_shifts[] = {
+        [1] = 12,
+        [2] = 12 + 9 * 1,
+        [3] = 12 + 9 * 2,
+        [4] = 12 + 9 * 3,
+        [5] = 12 + 9 * 4,
+        [6] = 12 + 9 * 5
+};
+
+
+static int
+amd_iommu_map_gpa_spa(void *page_table, unsigned int levels,
+                      unsigned long long dpstart, paddr_t pstart,
+                      bool read, bool write, bool huge)
+{
+        u64 ent, *pt, perms = 0, full_perms = AMD_IOMMU_PT_IR | AMD_IOMMU_PT_IW;
+        unsigned int idx, level, next_level;
+
+        if ((dpstart % PAGE_SIZE)                || (pstart % PAGE_SIZE)             ||
+            (huge && ((dpstart % HUGE_PAGE_SIZE) || (pstart % HUGE_PAGE_SIZE)))      ||
+             !valid_range(levels, dpstart, huge ? HUGE_PAGE_SIZE : PAGE_SIZE)) {
+                return -ERROR_INVALID_VALUE;
+        }
+
+        pt = page_table;
+        level = levels;
+
+        if (read) {
+                perms |= AMD_IOMMU_PT_IR;
+        }
+        if (write) {
+                perms |= AMD_IOMMU_PT_IW;
+        }
+
+        /* TODO: unmap on failure. Although, will be painful, because we also
+         * have to invalidate our iotlb and possibly remote ones too, and if we
+         * fail because of no free pages left, we will be in bigger trouble... */
+        for (;;) {
+                idx = (dpstart >> level_shifts[level]) & 0x1ff;
+                ent = volatile_read(pt[idx]);
+                next_level = (ent >> AMD_IOMMU_PT_NEXT_LEVEL_SHIFT)
+                             & AMD_IOMMU_PT_NEXT_LEVEL_MASK;
+
+                if ((ent & AMD_IOMMU_PT_P) && (next_level == 0 || next_level == 7)) {
+                        return -ERROR_INVALID_VALUE;
+                }
+
+                if (level == 1 || (level == 3 && huge)) {
+                        volatile_write(pt[idx], pstart | perms | AMD_IOMMU_PT_P |
+                                                (0 << AMD_IOMMU_PT_NEXT_LEVEL_SHIFT));
+                        return 0;
+                }
+
+                next_level = level - 1;
+
+                if (!(ent & AMD_IOMMU_PT_P)) {
+                        ent = pages_alloc_phys(0, PAGES_ALLOC_KERNEL_ZERO);
+                        if (!ent) {
+                                return -ERROR_OUT_OF_MEMORY;
+                        }
+                        volatile_write(pt[idx], ent | AMD_IOMMU_PT_P | full_perms |
+                                        (next_level << AMD_IOMMU_PT_NEXT_LEVEL_SHIFT));
+                }
+
+                level = next_level;
+                pt = phys_map(ent & AMD_IOMMU_PT_ADDR_MASK);
+        }
+
+        return 0;
+}
+
+
+/* Copied from kernel/arch/x86/mm.c */
+static inline unsigned long long
+min_align_up(unsigned long long dpstart, unsigned long long dpend, unsigned long long shift)
+{
+        vaddr_t ret;
+        size_t size = 1ULL << shift;
+
+        /* Handle overflow */
+        if (align_up(dpstart + 1, size) < dpstart) {
+                ret = dpend;
+        } else {
+                ret = min(align_up(dpstart + 1, size), dpend);
+        }
+
+        return ret;
+}
+
+
+static void
+unmap_gpa_spa(u64 *pt, unsigned int level, unsigned long long dpstart,
+              unsigned long long dpend, bool *multilevel_flush,
+              struct dlist_node *pages_to_free)
+{
+        unsigned int idx, ent_next_level;
+        unsigned long long addr, next_addr;
+        u64 ent, *under_pt;
+        struct page *page_pt;
+
+        addr = dpstart;
+
+        while (addr < dpend) {
+                idx = (addr >> level_shifts[level]) & 0x1ff;
+                next_addr = min_align_up(addr, dpend, level_shifts[level]);
+
+                ent = volatile_read(pt[idx]);
+                if (!(ent & AMD_IOMMU_PT_P)) {
+                        addr = next_addr;
+                        continue;
+                }
+
+                ent_next_level = (ent >> AMD_IOMMU_PT_NEXT_LEVEL_SHIFT)
+                                 & AMD_IOMMU_PT_NEXT_LEVEL_MASK;
+
+                /* If at last level or mapping a huge page, remove */
+                if (level == 1
+                    || (level == 3 && (ent_next_level == 0 || ent_next_level == 7)
+                        && addr % HUGE_PAGE_SIZE == 0)
+                ) {
+                        volatile_write(pt[idx], 0);
+                } else {
+                        under_pt = phys_map(ent & AMD_IOMMU_PT_ADDR_MASK);
+                        unmap_gpa_spa(under_pt, level - 1, addr, next_addr, multilevel_flush,
+                                      pages_to_free);;
+                        /* If we have recursed the full range, we can free the page table */
+                        if ((addr % (1ULL << level_shifts[level])) == 0
+                            && (next_addr % (1ULL << level_shifts[level])) == 0) {
+                                volatile_write(pt[idx], 0);
+                                page_pt = virt_to_page(under_pt);
+                                dlist_add_tail(pages_to_free,
+                                        &page_pt->free_page_directory_node);
+                                *multilevel_flush = true;
+                        }
+                }
+
+                addr = next_addr;
+        }
+}
+
+
+static void
+invalidate_pages(struct iommu_dma_domain *dma_domain, unsigned long long dpstart,
+                 size_t size, bool invalidate_directories, bool nested, u32 pasid)
+{
+        struct amd_iommu *amd_iommu = dma_domain->iommu->private_data;
+        struct amd_iommu_dma_domain_data *dma_domain_data = dma_domain->iommu_private_data;
+        struct amd_iommu_command_invalidate_iommu_pages inval_iommu_pages;
+
+        /* To make things simple, but not too dumb, be generous with the range
+         * to flush, by aligning it to a near power of 2. */
+        if ((dpstart && (clzl(dpstart) < (63 - 51))) || clzl(size) < (63 - 51)) {
+                /* Flush full address space. */
+                size = 0x7ffffffffffffULL + 1;
+                dpstart = 0;
+        } else {
+                size = 1ULL << (63 - clzl(size) + 1);
+                dpstart = align_down(dpstart, size);
+        }
+
+        amd_iommu_command_invalidate_iommu_pages(&inval_iommu_pages, dpstart,
+                                                 size, dma_domain_data->domain_id,
+                                                 invalidate_directories,
+                                                 nested, pasid);
+        amd_iommu_command_send(amd_iommu, &inval_iommu_pages);
+        amd_iommu_command_wait(amd_iommu);
+
+        /* TODO: invalidate remote IOTLBs */
+}
+
+
+static int
+amd_iommu_unmap_gpa_spa(struct iommu_dma_domain *dma_domain,
+                        void *page_table, unsigned int levels,
+                        unsigned long long dpstart, size_t size)
+{
+        (void) dma_domain;
+        (void) page_table;
+        bool multilevel_flush;
+        struct dlist_node pages_to_free;
+        struct page *page_to_free;
+
+        if ((dpstart % PAGE_SIZE) || (dpstart != 0 && size != UINT64_MAX && size % PAGE_SIZE) ||
+            !valid_range(levels, dpstart, size)) {
+                return -ERROR_INVALID_VALUE;
+        }
+
+        multilevel_flush = false;
+        dlist_init(&pages_to_free);
+        unmap_gpa_spa(page_table, levels, dpstart, dpstart + size, &multilevel_flush,
+                      &pages_to_free);
+        invalidate_pages(dma_domain, dpstart, size, multilevel_flush, false, 0);
+        for_each_dlist_entry_safe(&pages_to_free, page_to_free_) {
+                page_to_free = dlist_entry(page_to_free_, struct page, free_page_directory_node);
+                dlist_del(&page_to_free->free_page_directory_node);
+                pages_free(page_to_free);
+        }
+
+        return 0;
+}
+
+
+static bool
+amd_iommu_dma_domain_supported(struct iommu *iommu,
+                               enum IOMMUDMADomainType type, unsigned int flags)
+{
+        struct amd_iommu *amd_iommu = iommu->private_data;
+
+        switch (type) {
+                case IOMMU_DMA_DOMAIN_PASSTHROUGH:
+                case IOMMU_DMA_DOMAIN_TRANSLATED:
+                        return true;
+                case IOMMU_DMA_DOMAIN_DOUBLE_TRANSLATED:
+                        if (!(amd_iommu->features.gt_supported)) {
+                                return false;
+                        }
+                        if ((flags & IOMMU_DMA_DOMAIN_DOUBLE_TRANSLATED_NO_PASID_AS_PASID_0)
+                            && !amd_iommu->features.gio_supported) {
+                                return false;
+                        }
+
+                        return true;
+                default:
+                        return false;
+        }
+}
+
+
+static void
+dma_domain_passthrough_group_setup(struct iommu_group *group,
+                                   unsigned int domain_id, bool restricted)
+{
+        struct device *device;
+        struct amd_iommu *amd_iommu;
+
+        amd_iommu = group->iommu->private_data;
+
+        for_each_dlist_entry(&group->devices, device_) {
+                device = dlist_entry(device_, struct device, iommu_group_node);
+
+                amd_iommu_dte_update_six(device,
+                        AMD_IOMMU_DTE_V, 1,
+                        AMD_IOMMU_DTE_TV, 1,
+                        AMD_IOMMU_DTE_PAGING_MODE, 0,
+                        AMD_IOMMU_DTE_DOMAINID, domain_id,
+                        AMD_IOMMU_DTE_IR, restricted ? 0 : 1,
+                        AMD_IOMMU_DTE_IW, restricted ? 0 : 1
+                );
+                amd_iommu_dte_commit(device);
+        }
+
+        amd_iommu_command_wait(amd_iommu);
+}
+
+
+static int
+amd_iommu_dma_domain_passthrough_group_add(struct iommu_dma_domain *dma_domain,
+                                           struct iommu_group *group)
+{
+        struct amd_iommu_dma_domain_data *dma_domain_data;
+
+        dma_domain_data = dma_domain->iommu_private_data;
+        dma_domain_passthrough_group_setup(group, dma_domain_data->domain_id,
+                dma_domain->flags & IOMMU_DMA_DOMAIN_PASSTHROUGH_RESTRICTED);
+
+        return 0;
+}
+
+
+static int
+amd_iommu_dma_domain_group_del(struct iommu_dma_domain *dma_domain,
+                               struct iommu_group *group)
+{
+        (void) dma_domain;
+        struct device *device;
+        struct amd_iommu_device_data *iommu_data;
+        
+        for_each_dlist_entry(&group->devices, device_) {
+                device = dlist_entry(device_, struct device, iommu_group_node);
+                iommu_data = device->iommu_private_data;
+
+                iommu_data->dte_cur.dte[0] = 0;
+                amd_iommu_dte_update_eight(device,
+                        AMD_IOMMU_DTE_GCR3_TRP_HI, 0,
+                        AMD_IOMMU_DTE_GCR3_TRP_MID, 0,
+                        AMD_IOMMU_DTE_GCR3_TRP, 0,
+                        AMD_IOMMU_DTE_GLX, 0,
+                        AMD_IOMMU_DTE_GUEST_PAGING_MODE, 0,
+                        AMD_IOMMU_DTE_GV, 0,
+                        AMD_IOMMU_DTE_GIOV, 0,
+                        AMD_IOMMU_DTE_V, 1);
+                amd_iommu_dte_commit(device);
+        }
+
+        return 0;
+}
+
+
+static int
+amd_iommu_dma_domain_passthrough_restrict_unrestrict(struct iommu_dma_domain *dma_domain)
+{
+        struct iommu_group *group;
+        struct amd_iommu_dma_domain_data *dma_domain_data;
+
+        dma_domain_data = dma_domain->iommu_private_data;
+
+        for_each_dlist_entry(&dma_domain->iommu_groups, group_) {
+                group = dlist_entry(group_, struct iommu_group, dma_domain_node);
+                dma_domain_passthrough_group_setup(group, dma_domain_data->domain_id,
+                        dma_domain->flags & IOMMU_DMA_DOMAIN_PASSTHROUGH_RESTRICTED);
+        }
+
+        return 0;
+}
+
+
+static struct iommu_dma_domain_ops amd_iommu_dma_domain_passthrough_ops = {
+        .dma_domain_passthrough_group_add = amd_iommu_dma_domain_passthrough_group_add,
+        .dma_domain_passthrough_group_del = amd_iommu_dma_domain_group_del,
+        .dma_domain_passthrough_restrict = amd_iommu_dma_domain_passthrough_restrict_unrestrict,
+        .dma_domain_passthrough_unrestrict = amd_iommu_dma_domain_passthrough_restrict_unrestrict
+};
+
+
+static int
+amd_iommu_dma_domain_init_passthrough(struct iommu_dma_domain *dma_domain)
+{
+        dma_domain->ops = &amd_iommu_dma_domain_passthrough_ops;
+        return 0;
+}
+
+
+static int
+amd_iommu_dma_domain_destroy_passthrough(struct iommu_dma_domain *dma_domain)
+{
+        (void) dma_domain;
+        return 0;
+}
+
+
+static int
+amd_iommu_dma_domain_translated_group_add(struct iommu_dma_domain *dma_domain,
+                                          struct iommu_group *group)
+{
+        struct device *device;
+        struct amd_iommu *amd_iommu = dma_domain->iommu->private_data;
+        struct amd_iommu_dma_domain_data *dma_domain_data = dma_domain->iommu_private_data;
+
+        for_each_dlist_entry(&group->devices, device_) {
+                device = dlist_entry(device_, struct device, iommu_group_node);
+                
+                amd_iommu_dte_update_seven(device,
+                        AMD_IOMMU_DTE_IR, 1,
+                        AMD_IOMMU_DTE_IW, 1,
+                        AMD_IOMMU_DTE_TV, 1,
+                        AMD_IOMMU_DTE_DOMAINID, dma_domain_data->domain_id,
+                        AMD_IOMMU_DTE_PAGE_TABLE_ROOT_POINTER,
+                                dma_domain_data->translated.page_table_root_pointer_address >> 12,
+                        AMD_IOMMU_DTE_PAGING_MODE,
+                                dma_domain_data->translated.page_table_levels,
+                        AMD_IOMMU_DTE_V, 1);
+                amd_iommu_dte_commit(device);
+        }
+
+        amd_iommu_command_wait(amd_iommu);
+
+        return 0;
+}
+
+
+static int
+amd_iommu_dma_domain_translated_map(struct iommu_dma_domain *dma_domain,
+                                    unsigned long long dpstart, paddr_t pstart,
+                                    bool read, bool write, bool huge)
+{
+        struct amd_iommu_dma_domain_data *dma_domain_data;
+
+        dma_domain_data = dma_domain->iommu_private_data;
+
+        return amd_iommu_map_gpa_spa(dma_domain_data->translated.page_table_root_pointer,
+                                     dma_domain_data->translated.page_table_levels,
+                                     dpstart, pstart, read, write, huge);
+}
+
+
+static int
+amd_iommu_dma_domain_translated_unmap(struct iommu_dma_domain *dma_domain,
+                                      unsigned long long dpstart, size_t size)
+{
+        struct amd_iommu_dma_domain_data *dma_domain_data;
+
+        dma_domain_data = dma_domain->iommu_private_data;
+
+        return amd_iommu_unmap_gpa_spa(dma_domain,
+                                       dma_domain_data->translated.page_table_root_pointer,
+                                       dma_domain_data->translated.page_table_levels,
+                                       dpstart, size);
+}
+
+
+static struct iommu_dma_domain_ops amd_iommu_dma_domain_translated_ops = {
+        .dma_domain_translated_group_add = amd_iommu_dma_domain_translated_group_add,
+        .dma_domain_translated_group_del = amd_iommu_dma_domain_group_del,
+        .dma_domain_translated_map = amd_iommu_dma_domain_translated_map,
+        .dma_domain_translated_unmap = amd_iommu_dma_domain_translated_unmap
+};
+
+
+static int
+amd_iommu_dma_domain_init_translated(struct iommu_dma_domain *dma_domain)
+{
+        struct amd_iommu_dma_domain_data *dma_domain_data;
+        struct amd_iommu *amd_iommu;
+        paddr_t page_table_root_pointer;
+
+        dma_domain_data = dma_domain->iommu_private_data;
+        amd_iommu = dma_domain->iommu->private_data;
+
+        page_table_root_pointer = pages_alloc_phys(0, PAGES_ALLOC_KERNEL_ZERO);
+        if (!page_table_root_pointer) {
                 return -ERROR_OUT_OF_MEMORY;
         }
 
-        amd_iommu_group->domain_id = atomic_fetch_inc(&amd_iommu_domain_id, memory_order_relaxed);
-
-        iommu_group->iommu_private_data = amd_iommu_group;
+        dma_domain_data->translated.page_table_root_pointer_address = page_table_root_pointer;
+        dma_domain_data->translated.page_table_root_pointer = phys_map(page_table_root_pointer);
+        dma_domain_data->translated.page_table_levels = amd_iommu->features.host_address_levels_max;
+        dma_domain->ops = &amd_iommu_dma_domain_translated_ops;
 
         return 0;
+}
+
+
+static int
+amd_iommu_dma_domain_destroy_translated(struct iommu_dma_domain *dma_domain)
+{
+        struct amd_iommu_dma_domain_data *dma_domain_data = dma_domain->iommu_private_data;
+
+        amd_iommu_unmap_gpa_spa(dma_domain,
+                                dma_domain_data->translated.page_table_root_pointer,
+                                dma_domain_data->translated.page_table_levels,
+                                0,
+                                dma_domain_data->translated.page_table_levels == 6
+                                        ? UINT64_MAX
+                                        : 1ULL << level_shifts[dma_domain_data->translated.page_table_levels]);
+        pages_free_phys(dma_domain_data->translated.page_table_root_pointer_address);
+
+        return 0;
+}
+
+
+static void
+dma_domain_double_translated_group_setup(struct iommu_dma_domain *dma_domain,
+                                         struct iommu_group *group,
+                                         bool no_pasid_as_0, bool passthrough,
+                                         bool restricted)
+{
+        struct device *device;
+        struct amd_iommu *amd_iommu;
+        struct amd_iommu_dma_domain_data *dma_domain_data;
+        paddr_t page_table_root_pointer, gcr3;
+
+        amd_iommu = dma_domain->iommu->private_data;
+        dma_domain_data = dma_domain->iommu_private_data;
+
+        page_table_root_pointer = dma_domain_data->double_translated.page_table_root_pointer_address;
+        gcr3 = dma_domain_data->double_translated.gcr3_address;
+
+        for_each_dlist_entry(&group->devices, device_) {
+                device = dlist_entry(device_, struct device, iommu_group_node);
+
+                /* amd_iommu_dte_update_fourteen is excessive, imo. */
+                amd_iommu_dte_update_eight(device,
+                        AMD_IOMMU_DTE_GCR3_TRP_HI, gcr3 >> 31ULL,
+                        AMD_IOMMU_DTE_GCR3_TRP_MID, gcr3 >> 15ULL,
+                        AMD_IOMMU_DTE_GCR3_TRP, gcr3 >> 12ULL,
+                        AMD_IOMMU_DTE_GIOV, no_pasid_as_0 ? 1 : 0,
+                        AMD_IOMMU_DTE_GV, 1,
+                        AMD_IOMMU_DTE_GLX, dma_domain_data->double_translated.pasid_levels - 1,
+                        AMD_IOMMU_DTE_GUEST_PAGING_MODE, dma_domain_data->double_translated.guest_paging_levels - 4,
+                        AMD_IOMMU_DTE_DOMAINID, dma_domain_data->domain_id
+                );
+                amd_iommu_dte_update_six(device,
+                        AMD_IOMMU_DTE_IW, passthrough && restricted ? 0 : 1,
+                        AMD_IOMMU_DTE_IR, passthrough && restricted ? 0 : 1,
+                        AMD_IOMMU_DTE_PAGE_TABLE_ROOT_POINTER,
+                                page_table_root_pointer >> 12,
+                        AMD_IOMMU_DTE_PAGING_MODE,
+                                passthrough ? 0 : dma_domain_data->double_translated.page_table_levels,
+                        AMD_IOMMU_DTE_TV, 1,
+                        AMD_IOMMU_DTE_V, 1);
+                amd_iommu_dte_commit(device);
+        }
+
+        amd_iommu_command_wait(amd_iommu);
+}
+
+
+static int
+amd_iommu_dma_domain_double_translated_group_add(struct iommu_dma_domain *dma_domain,
+                                                 struct iommu_group *group)
+{        
+        dma_domain_double_translated_group_setup(dma_domain, group,
+                dma_domain->flags & IOMMU_DMA_DOMAIN_DOUBLE_TRANSLATED_NO_PASID_AS_PASID_0,
+                dma_domain->flags & IOMMU_DMA_DOMAIN_DOUBLE_TRANSLATED_PASSTHROUGH,
+                dma_domain->flags & IOMMU_DMA_DOMAIN_DOUBLE_TRANSLATED_RESTRICTED);
+        return 0;
+}
+
+
+static int
+amd_iommu_dma_domain_double_translated_map(struct iommu_dma_domain *dma_domain,
+                                           unsigned long long dpstart,
+                                           paddr_t pstart,
+                                           bool read, bool write, bool huge)
+{
+        struct amd_iommu_dma_domain_data *dma_domain_data;
+
+        dma_domain_data = dma_domain->iommu_private_data;
+
+        return amd_iommu_map_gpa_spa(dma_domain_data->double_translated.page_table_root_pointer,
+                                     dma_domain_data->double_translated.page_table_levels,
+                                     dpstart, pstart, read, write, huge);
+}
+
+
+static int
+amd_iommu_dma_domain_double_translated_unmap(struct iommu_dma_domain *dma_domain,
+                                             unsigned long long dpstart,
+                                             size_t size)
+{
+        struct amd_iommu_dma_domain_data *dma_domain_data;
+
+        dma_domain_data = dma_domain->iommu_private_data;
+
+        return amd_iommu_unmap_gpa_spa(dma_domain,
+                                       dma_domain_data->double_translated.page_table_root_pointer,
+                                       dma_domain_data->double_translated.page_table_levels,
+                                       dpstart, size);
+}
+
+
+static int
+amd_iommu_dma_domain_double_translated_passthrough(struct iommu_dma_domain *dma_domain,
+                                                   bool passthrough, bool restricted)
+{
+        struct iommu_group *group;
+
+        for_each_dlist_entry(&dma_domain->iommu_groups, group_) {
+                group = dlist_entry(group_, struct iommu_group, dma_domain_node);
+                dma_domain_double_translated_group_setup(dma_domain, group,
+                        dma_domain->flags & IOMMU_DMA_DOMAIN_DOUBLE_TRANSLATED_NO_PASID_AS_PASID_0,
+                        passthrough, restricted);
+        }
+
+        return 0;
+}
+
+
+static int
+amd_iommu_dma_domain_double_translated_page_directory_set(struct iommu_dma_domain *dma_domain,
+                                                          unsigned int pasid, paddr_t page_directory)
+{
+        struct amd_iommu_dma_domain_data *dma_domain_data;
+        u64 *gcr3_table;
+
+        /* TODO: PASID >= 512 */
+        if (pasid >= 512) {
+                print("amd_iommu: amd_iommu_dma_domain_double_translated_page_directory_set: "
+                      "PASID %u >= 512 unsupported\n", pasid);
+                return -ERROR_UNIMPLEMENTED;
+        }
+
+        dma_domain_data = dma_domain->iommu_private_data;
+
+        gcr3_table = dma_domain_data->double_translated.gcr3;
+        volatile_write(gcr3_table[pasid & 0x1ff], page_directory | AMD_IOMMU_GCR3_V);
+        invalidate_pages(dma_domain, 0, UINT64_MAX, true, true, pasid);
+
+        return 0;
+}
+
+
+static int
+amd_iommu_dma_domain_double_translated_page_directory_remove(struct iommu_dma_domain *dma_domain,
+                                                             unsigned int pasid)
+{
+        struct amd_iommu_dma_domain_data *dma_domain_data;
+        u64 *gcr3_table;
+
+        /* TODO: PASID >= 512 */
+        if (pasid >= 512) {
+                print("amd_iommu: amd_iommu_dma_domain_double_translated_page_directory_remove: "
+                      "PASID %u >= 512 unsupported\n", pasid);
+                return -ERROR_UNIMPLEMENTED;
+        }
+
+        dma_domain_data = dma_domain->iommu_private_data;
+
+        gcr3_table = dma_domain_data->double_translated.gcr3;
+        volatile_write(gcr3_table[pasid & 0x1ff], 0);
+        invalidate_pages(dma_domain, 0, UINT64_MAX, true, true, pasid);
+
+        return 0;
+}
+
+
+static int
+amd_iommu_dma_domain_double_translated_flush(struct iommu_dma_domain *dma_domain,
+                                             unsigned int pasid, unsigned long long dvstart,
+                                             size_t size, bool invalidate_directories)
+{
+        if (pasid >= 512) {
+                print("amd_iommu: amd_iommu_dma_domain_double_translated_flush: "
+                      "PASID %u >= 512 unsupported\n", pasid);
+                return -ERROR_UNIMPLEMENTED;
+        }
+
+        invalidate_pages(dma_domain, dvstart, size, invalidate_directories,
+                         true, pasid);
+
+        return 0;
+}
+
+
+static struct iommu_dma_domain_ops amd_iommu_dma_domain_double_translated_ops = {
+        .dma_domain_double_translated_group_add = amd_iommu_dma_domain_double_translated_group_add,
+        .dma_domain_double_translated_group_del = amd_iommu_dma_domain_group_del,
+        .dma_domain_double_translated_map = amd_iommu_dma_domain_double_translated_map,
+        .dma_domain_double_translated_unmap = amd_iommu_dma_domain_double_translated_unmap,
+        .dma_domain_double_translated_passthrough = amd_iommu_dma_domain_double_translated_passthrough,
+        .dma_domain_double_translated_pasid_page_directory_set = amd_iommu_dma_domain_double_translated_page_directory_set,
+        .dma_domain_double_translated_pasid_page_directory_remove = amd_iommu_dma_domain_double_translated_page_directory_remove,
+        .dma_domain_double_translated_flush = amd_iommu_dma_domain_double_translated_flush
+};
+
+
+static int
+amd_iommu_dma_domain_init_double_translated(struct iommu_dma_domain *dma_domain)
+{
+        struct amd_iommu *amd_iommu;
+        struct amd_iommu_dma_domain_data *dma_domain_data;
+        paddr_t gcr3, page_table_root_pointer;
+
+        amd_iommu = dma_domain->iommu->private_data;
+        dma_domain_data = dma_domain->iommu_private_data;
+
+        dma_domain_data->double_translated.page_table_levels =
+                amd_iommu->features.host_address_levels_max;
+        dma_domain_data->double_translated.pasid_levels = 1; /* TODO: support more. */
+        dma_domain_data->double_translated.guest_paging_levels = 4;
+
+        gcr3 = pages_alloc_phys(0, PAGES_ALLOC_KERNEL_ZERO);
+        if (!gcr3) {
+                goto fail_alloc_gcr3;
+        }
+
+        page_table_root_pointer = pages_alloc_phys(0, PAGES_ALLOC_KERNEL_ZERO);
+        if (!page_table_root_pointer) {
+                goto fail_alloc_page_table_root_pointer;
+        }
+
+        dma_domain_data->double_translated.gcr3 = phys_map(gcr3);
+        dma_domain_data->double_translated.gcr3_address = gcr3;
+
+        dma_domain_data->double_translated.page_table_root_pointer =
+                phys_map(page_table_root_pointer);
+        dma_domain_data->double_translated.page_table_root_pointer_address =
+                page_table_root_pointer;
+
+        dma_domain->ops = &amd_iommu_dma_domain_double_translated_ops;
+        
+        return 0;
+
+fail_alloc_page_table_root_pointer:
+        pages_free_phys(gcr3);
+fail_alloc_gcr3:
+        return -ERROR_OUT_OF_MEMORY;
+}
+
+
+static int
+amd_iommu_dma_domain_destroy_double_translated(struct iommu_dma_domain *dma_domain)
+{
+        struct amd_iommu_dma_domain_data *dma_domain_data;
+
+        dma_domain_data = dma_domain->iommu_private_data;
+
+        amd_iommu_unmap_gpa_spa(dma_domain,
+                                dma_domain_data->double_translated.page_table_root_pointer,
+                                dma_domain_data->double_translated.page_table_levels,
+                                0,
+                                dma_domain_data->double_translated.page_table_levels == 6
+                                        ? UINT64_MAX
+                                        : 1ULL << level_shifts[dma_domain_data->double_translated.page_table_levels]);
+
+        pages_free_map(dma_domain_data->double_translated.gcr3);
+        pages_free_map(dma_domain_data->double_translated.page_table_root_pointer);
+
+        return 0;
+}
+
+
+static int
+amd_iommu_dma_domain_init(struct iommu_dma_domain *dma_domain)
+{
+        struct amd_iommu *amd_iommu;
+        struct amd_iommu_dma_domain_data *dma_domain_data;
+        int ret;
+
+        amd_iommu = dma_domain->iommu->private_data;
+        dma_domain_data = malloc(sizeof(struct amd_iommu_dma_domain_data),
+                                 OBJECT_ALLOC_ZERO);
+        if (!dma_domain_data) {
+                return -ERROR_OUT_OF_MEMORY;
+        }
+
+        dma_domain_data->domain_id = amd_iommu_domain_id_get(amd_iommu);
+        dma_domain->iommu_private_data = dma_domain_data;
+
+        switch (dma_domain->type) {
+                case IOMMU_DMA_DOMAIN_PASSTHROUGH:
+                        ret = amd_iommu_dma_domain_init_passthrough(dma_domain);
+                        break;
+                case IOMMU_DMA_DOMAIN_TRANSLATED:
+                        ret = amd_iommu_dma_domain_init_translated(dma_domain);
+                        break;
+                case IOMMU_DMA_DOMAIN_DOUBLE_TRANSLATED:
+                        ret = amd_iommu_dma_domain_init_double_translated(dma_domain);
+                        break;
+                default:
+                        ret = -ERROR_INVALID_VALUE;
+                        break;
+        }
+
+        if (ret) {
+                free(dma_domain_data);
+                dma_domain->iommu_private_data = nullptr;
+        }
+
+        return ret;
+}
+
+
+static int
+amd_iommu_dma_domain_destroy(struct iommu_dma_domain *dma_domain)
+{
+        int ret;
+
+        switch (dma_domain->type) {
+                case IOMMU_DMA_DOMAIN_PASSTHROUGH:
+                        ret = amd_iommu_dma_domain_destroy_passthrough(dma_domain);
+                        break;
+                case IOMMU_DMA_DOMAIN_TRANSLATED:
+                        ret = amd_iommu_dma_domain_destroy_translated(dma_domain);
+                        break;
+                case IOMMU_DMA_DOMAIN_DOUBLE_TRANSLATED:
+                        ret = amd_iommu_dma_domain_destroy_double_translated(dma_domain);
+                        break;
+                default:
+                        ret = -ERROR_INVALID_VALUE;
+        }
+
+        if (!ret) {
+                free(dma_domain->iommu_private_data);
+        }
+
+        return ret;
 }
 
 
@@ -840,5 +1809,8 @@ struct iommu_ops amd_iommu_ops = {
         .device_check = amd_iommu_device_check,
         .device_setup = amd_iommu_device_setup,
         .group_setup =  amd_iommu_group_setup,
+        .dma_domain_supported = amd_iommu_dma_domain_supported,
+        .dma_domain_init = amd_iommu_dma_domain_init,
+        .dma_domain_destroy = amd_iommu_dma_domain_destroy
 };
 

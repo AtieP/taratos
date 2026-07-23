@@ -144,43 +144,61 @@ swapper(void*)
         amd_iommu_pci_post_init();
         iommu_devices_setup();
 
+        // struct pci_device *nvme1 = pci_device_find_by_addr(pci_sbdf(0, 2, 0, 0));
+        /////// struct pci_device *nvme1  = pci_device_find_by_addr(pci_sbdf(0, 1, 0, 0));
+        // struct pci_device *nvme2 = pci_device_find_by_addr(pci_sbdf(0, 5, 0, 0));
+        /////// if (!nvme1) panic("nvme1 not found");
+        // if (!nvme2) panic("nvme2 not found");
+
+        /////// struct iommu_dma_domain *domain = iommu_dma_domain_create(IOMMU_DMA_DOMAIN_PASSTHROUGH, IOMMU_DMA_DOMAIN_PASSTHROUGH_RESTRICTED, nvme1->device->iommu_group->iommu);
+        /////// if (IS_ERR_PTR(domain)) panic("error dma domain create %d\n", PTR_ERR(domain));
+
+        /////// int err;
+        /////// if ((err = iommu_dma_domain_group_add(domain, nvme1->device->iommu_group)))
+        ///////         panic("error add nvme1 %d\n", err);
+        
+        // if ((err = iommu_dma_domain_group_add(domain, nvme2->device->iommu_group)))
+                // panic("error add nvme2 %d\n", err);
+
+        /////// iommu_dma_domain_passthrough_restrict(domain);
+
         extern void nvme_init();
         nvme_init();
 
-        if (!vm_subsys_init()) {
-                struct vm *vm = vm_create();
-                struct vobject *v1, *v2, *vacc;
-                struct vaccelerator_interface *vacc_if;
-                struct vcpu_interface *vcpu_if;
+        // if (!vm_subsys_init()) {
+        //         struct vm *vm = vm_create();
+        //         struct vobject *v1, *v2, *vacc;
+        //         struct vaccelerator_interface *vacc_if;
+        //         struct vcpu_interface *vcpu_if;
 
-                if (IS_ERR_PTR(vm)) 
-                {
-                        panic("vm create fail\n");
-                }
+        //         if (IS_ERR_PTR(vm)) 
+        //         {
+        //                 panic("vm create fail\n");
+        //         }
 
-                vacc = vobject_create("svm", vm, nullptr);
-                if (IS_ERR_PTR(vacc)) {
-                        panic("vacc create fail\n");
-                }
+        //         vacc = vobject_create("svm", vm, nullptr);
+        //         if (IS_ERR_PTR(vacc)) {
+        //                 panic("vacc create fail\n");
+        //         }
 
-                if (vobject_instantiate(vacc)) {
-                        panic("vacc inst fail\n");
-                }
+        //         if (vobject_instantiate(vacc)) {
+        //                 panic("vacc inst fail\n");
+        //         }
 
-                vacc_if = vobject_interface_get(vacc);
-                v1 = (struct vobject*) vacc_if->vcpu_create(vm);
-                if (IS_ERR_PTR(v1)) {
-                        panic("v1 create fail\n");
-                }
+        //         vacc_if = vobject_interface_get(vacc);
+        //         v1 = (struct vobject*) vacc_if->vcpu_create(vm);
+        //         if (IS_ERR_PTR(v1)) {
+        //                 panic("v1 create fail\n");
+        //         }
 
-                if (vobject_instantiate(v1)) {
-                        panic("v1 inst fail\n");
-                }
+        //         if (vobject_instantiate(v1)) {
+        //                 panic("v1 inst fail\n");
+        //         }
 
-                vcpu_if = vobject_interface_get(v1);
+        //         vcpu_if = vobject_interface_get(v1);
 
-                vcpu_if->exec((struct vcpu *) v1);
-        }
+        //         vcpu_if->exec((struct vcpu *) v1);
+        // }
 
         timer_sleep(500);
 

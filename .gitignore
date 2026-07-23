@@ -6,3 +6,5 @@
 a
 test.sh
 .vscode/
+docs/_build
+docs/xml
