@@ -13,7 +13,7 @@ how devices access memory and generate interrupts.
 
 In systems without an IOMMU, DMA capable devices are able to access system memory
 and other devices freely. This is a problem if it is desired to expose physical
-devices to virtual machines, because the guests utilizes guest physical addresses,
+devices to virtual machines, because the guest utilizes guest physical addresses,
 which are mapped to system physical addresses by the CPU using the nested page tables,
 but the devices themselves are not aware of this map, so they won't be accessing
 to memory correctly.
@@ -41,7 +41,7 @@ the AMD IOMMU (AMD-VI), and the virtio IOMMU (virtio-iommu).
 In x86 platforms, IOMMUs can also be programmed to perform double-translation for
 devices. While in passthrough mode, the Device Physical Addresses (DPA) are equal to
 System Physical Addresses (SPA), and in single-translation mode discussed previously,
-DPAs are translated to SPAs. However, in double-translation, Device Virtual Addresses
+DPAs are translated to SPAs, in double-translation, Device Virtual Addresses
 (DVA) are translated to DPAs using page tables similar to those of the host CPU,
 and then DPAs are passed through to SPAs or translated to SPAs using the IOMMU
 native page tables. While in order to make use of this feature, the device has
@@ -56,7 +56,7 @@ x86 IOMMUs also support the concept of interrupt posting, which is useful when
 passing through a device to a virtual machine. Without interrupt posting,
 
 #. The device generates an IRQ
-#. The hypervisor handles the IRQ (implies that, if running a guest, it has to exit)
+#. The hypervisor receives the IRQ (implies that, if running a guest, it has to exit)
 #. Handle the IRQ, modify the APIC fields, enqueue an IRQ for the virtual CPU
 #. When the virtual CPU is about to execute the guest, inject the interrupt
 

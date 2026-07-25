@@ -35,7 +35,7 @@ enum IOMMUDMADomainType;
 struct iommu_ops {
         /**
          * Check whether the device belongs to the IOMMU. The implementation
-         * can use {@link device#bus} to match the device to a bus.
+         * can use {@link device.bus} to match the device to a bus.
          * @param iommu the IOMMU
          * @param device The device
          * @return 0 if match
@@ -100,6 +100,15 @@ struct iommu {
          * for later.
          */
         bool initialized;
+
+        /** Maximum Device Physical Address bits */
+        unsigned int dpa_bits;
+
+        /** Maximum Device Virtual Address bits */
+        unsigned int dva_bits;
+
+        /** Maximum PASIDs suported */
+        unsigned int pasid_max;
 
         struct dlist_node node;
 };

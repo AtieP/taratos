@@ -181,6 +181,13 @@ struct amd_iommu {
 };
 
 
+static inline struct amd_iommu *
+iommu_to_amd_iommu(struct iommu *iommu)
+{
+        return iommu->private_data;
+}
+
+
 #define AMD_IOMMU_CAP_SECURE_DEV_HDR                    0x00
 #define AMD_IOMMU_CAP_SECURE_DEV_HDR_CAPEXT             (1 << 28)
 #define AMD_IOMMU_CAP_SECURE_DEV_MISC_INFO_1            0x14
@@ -772,6 +779,7 @@ struct amd_iommu_dma_domain_double_translated {
         void *gcr3;
 };
 
+
 struct amd_iommu_dma_domain_data {
         unsigned int domain_id;
 
@@ -781,6 +789,14 @@ struct amd_iommu_dma_domain_data {
                 struct amd_iommu_dma_domain_double_translated double_translated;
         };
 };
+
+
+static inline struct amd_iommu_dma_domain_data *
+iommu_dma_domain_to_amd(struct iommu_dma_domain *dma_domain)
+{
+        return dma_domain->iommu_private_data;
+}
+
 
 struct amd_iommu_dte {
         union {
@@ -796,4 +812,11 @@ struct amd_iommu_device_data {
         unsigned int dte_idx;
         struct amd_iommu_dte dte_cur, dte_old;
 };
+
+
+static inline struct amd_iommu_device_data *
+device_to_amd_iommu_data(struct device *device)
+{
+        return device->iommu_private_data;
+}
 

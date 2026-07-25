@@ -17,6 +17,7 @@
 
 
 #include <lib/lists.h>
+#include <lib/print.h>
 #include <drivers/iommu.h>
 #include <drivers/pci/pci.h>
 #include <panic.h>
@@ -382,6 +383,9 @@ iommu_dma_domain_translated_map(struct iommu_dma_domain *dma_domain,
 /**
  * (For translated domains) Unmap a range of Device Physical Addresses. The IOMMU's
  * TLB and the remote IOTLBs, if any, will be flushed for the specified range.
+ * NOTE: the range of unmap must span previous maps. If huge pages were previously
+ * mapped, and the unmap range does not fully contain the huge page range, the
+ * IOMMU implementation won't split the map.
  * @param dma_domain The DMA domain
  * @param dpstart Start of the Device Physical Address range
  * @param size Size of the range
@@ -441,6 +445,9 @@ iommu_dma_domain_double_translated_map(struct iommu_dma_domain *dma_domain,
 /**
  * (For doubly translated domains) Unmap a range of Device Physical Addresses. The IOMMU's
  * TLB and the remote IOTLBs, if any, will be flushed for the specified range.
+ * NOTE: the range of unmap must span previous maps. If huge pages were previously
+ * mapped, and the unmap range does not fully contain the huge page range, the
+ * IOMMU implementation won't split the map.
  * @param dma_domain The DMA domain
  * @param dpstart Start of the Device Physical Address range
  * @param size Size of the range
@@ -520,6 +527,10 @@ iommu_dma_domain_double_translated_pasid_page_directory_set(
                 return -ERROR_INVALID_VALUE;
         }
 
+        if (pasid > dma_domain->iommu->pasid_max) {
+                return -ERROR_INVALID_VALUE;
+        }
+
         mutex_lock(&dma_domain->mutex, false);
         err = dma_domain->ops->dma_domain_double_translated_pasid_page_directory_set(dma_domain,
                         pasid, page_directory);
@@ -543,6 +554,10 @@ iommu_dma_domain_double_translated_pasid_page_directory_remove(
         int err;
 
         if (dma_domain->type != IOMMU_DMA_DOMAIN_DOUBLE_TRANSLATED) {
+                return -ERROR_INVALID_VALUE;
+        }
+
+        if (pasid > dma_domain->iommu->pasid_max) {
                 return -ERROR_INVALID_VALUE;
         }
 
@@ -572,6 +587,10 @@ iommu_dma_domain_double_translated_flush(struct iommu_dma_domain *dma_domain,
         int err;
 
         if (dma_domain->type != IOMMU_DMA_DOMAIN_DOUBLE_TRANSLATED) {
+                return -ERROR_INVALID_VALUE;
+        }
+
+        if (pasid > dma_domain->iommu->pasid_max) {
                 return -ERROR_INVALID_VALUE;
         }
 

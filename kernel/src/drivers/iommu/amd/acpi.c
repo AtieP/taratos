@@ -191,6 +191,8 @@ process_11h_entry_features(struct amd_iommu *iommu, struct acpi_ivrs_ivhd_type_1
         if (iommu->features.hat_supported) {
                 iommu->features.host_address_levels_max =
                         4 + ((efr >> AMD_IOMMU_EFR_HATS_SHIFT) & AMD_IOMMU_EFR_HATS_MASK);
+                iommu->iommu.dpa_bits =
+                        12 + 9 * iommu->features.host_address_levels_max;
         }
 
         iommu->features.invalidate_all_supported =
@@ -201,6 +203,8 @@ process_11h_entry_features(struct amd_iommu *iommu, struct acpi_ivrs_ivhd_type_1
         if (iommu->features.gt_supported) {
                 iommu->features.guest_address_levels_max =
                         4 + ((efr >> AMD_IOMMU_EFR_GATS_SHIFT) & AMD_IOMMU_EFR_GATS_MASK);
+                iommu->iommu.dva_bits =
+                        12 + 9 * iommu->features.guest_address_levels_max;
                 iommu->features.gio_supported =
                         (efr >> AMD_IOMMU_EFR_GIOSUP_SHIFT) & AMD_IOMMU_EFR_GIOSUP_MASK;
                 iommu->features.nx_supported =
@@ -208,7 +212,11 @@ process_11h_entry_features(struct amd_iommu *iommu, struct acpi_ivrs_ivhd_type_1
                 iommu->features.us_supported =
                         (efr >> AMD_IOMMU_EFR_USSUP_SHIFT) & AMD_IOMMU_EFR_USSUP_MASK;
                 iommu->features.pasid_max =
-                        1U << ((efr >> AMD_IOMMU_EFR_PASMAX_SHIFT) & AMD_IOMMU_EFR_PASMAX_MASK);
+                        (1U << ((efr >> AMD_IOMMU_EFR_PASMAX_SHIFT) & AMD_IOMMU_EFR_PASMAX_MASK)) - 1;
+                /* TODO: implement multiple levels of PASIDs. */
+                iommu->features.pasid_max = min(511U, iommu->features.pasid_max);
+                iommu->iommu.pasid_max =
+                        iommu->features.pasid_max;
                 iommu->features.gcr3_max_levels =
                         1 + (1U << ((efr >> AMD_IOMMU_EFR_GLXSUP_SHIFT) & AMD_IOMMU_EFR_GLXSUP_MASK));
                 iommu->features.ppr_supported =
@@ -258,6 +266,13 @@ process_11h_entry_features(struct amd_iommu *iommu, struct acpi_ivrs_ivhd_type_1
         if (iommu->features.smi_filter_supported) {
                 iommu->features.smi_filters =
                         1 << ((efr >> AMD_IOMMU_EFR_SMIFRC_SHIFT) & AMD_IOMMU_EFR_SMIFRC_MASK);
+        }
+
+        if (!iommu->features.hat_supported) {
+                print("amd_iommu: warning: IOMMU at BDF %x does not support "
+                      "Host Address Translation! This means that DMA remapping "
+                      "is not supported. If using QEMU, make sure you're including "
+                      "the dma_remap=on,dma_translation=on options.\n");
         }
 }
 
