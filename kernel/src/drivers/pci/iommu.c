@@ -212,6 +212,7 @@ pci_ats_pasid_setup(struct pci_device *pci_device)
         struct pci_capability *ats_cap = pci_device_find_extended_capability(pci_device, PCI_CAP_PCIE_ATS_CAP),
                               *pasid_cap = pci_device_find_extended_capability(pci_device, PCI_CAP_PCIE_PASID_CAP);
         u16 cap;
+        unsigned int ats_queue_depth;
 
         if (pci_device->iommu_setup) {
                 return; /* If not set, it will be later */
@@ -219,6 +220,10 @@ pci_ats_pasid_setup(struct pci_device *pci_device)
 
         if (ats_cap) {
                 pci_device->ats_supported = true;
+                ats_queue_depth = pci_cfg_readw(pci_device,
+                        ats_cap->offset + PCI_CAP_PCIE_ATS_CAP_REG) &
+                        PCI_CAP_PCIE_ATS_CAP_INVALIDATE_QUEUE_DEPTH_MASK;
+                pci_device->ats_queue_depth = ats_queue_depth ? ats_queue_depth : 32;
                 pci_ats_disable(pci_device);
         }
 
@@ -262,8 +267,9 @@ pci_ats_enable(struct pci_device *pci_device)
         cntl = pci_cfg_readw(pci_device, ats->offset + PCI_CAP_PCIE_ATS_CNTL_REG);
         cntl |= PCI_CAP_PCIE_ATS_CNTL_ENABLE;
         cntl &= ~(PCI_CAP_PCIE_ATS_CNTL_STU_MASK << PCI_CAP_PCIE_ATS_CNTL_STU_SHIFT);
-        cntl |= PCI_CAP_PCIE_ATS_CNTL_STU_4096;
+        cntl |= PCI_CAP_PCIE_ATS_CNTL_STU_4096 << PCI_CAP_PCIE_ATS_CNTL_STU_SHIFT;
         pci_cfg_writew(pci_device, cntl, ats->offset + PCI_CAP_PCIE_ATS_CNTL_REG);
+        pci_device->ats_enabled = true;
 }
 
 
@@ -279,6 +285,7 @@ pci_ats_disable(struct pci_device *pci_device)
         cntl = pci_cfg_readw(pci_device, ats->offset + PCI_CAP_PCIE_ATS_CNTL_REG);
         cntl &= ~PCI_CAP_PCIE_ATS_CNTL_ENABLE;
         pci_cfg_writew(pci_device, cntl, ats->offset + PCI_CAP_PCIE_ATS_CNTL_REG);
+        pci_device->ats_enabled = false;
 }
 
 
@@ -300,6 +307,7 @@ pci_pasid_enable(struct pci_device *pci_device)
                 cntl |= PCI_CAP_PCIE_PASID_CNTL_S_EN;
         }
         pci_cfg_writew(pci_device, cntl, pasid->offset + PCI_CAP_PCIE_PASID_CNTL_REG);
+        pci_device->pasid_enabled = true;
 }
 
 
@@ -315,5 +323,6 @@ pci_pasid_disable(struct pci_device *pci_device)
         cntl = pci_cfg_readw(pci_device, pasid->offset + PCI_CAP_PCIE_PASID_CNTL_REG);
         cntl &= ~PCI_CAP_PCIE_PASID_CNTL_PASID_EN;
         pci_cfg_writew(pci_device, cntl, pasid->offset + PCI_CAP_PCIE_PASID_CNTL_REG);
+        pci_device->pasid_enabled = false;
 }
 

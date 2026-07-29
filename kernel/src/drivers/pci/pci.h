@@ -313,6 +313,7 @@ struct pci_device {
         bool pasid_enabled : 1;
 
         unsigned int pasid_max;
+        unsigned int ats_queue_depth;
 
         void *private_data;
 };
@@ -505,6 +506,7 @@ void pci_init(void);
 
 #define PCI_CAP_PCIE_ATS_CAP 0x0f
 #define PCI_CAP_PCIE_ATS_CAP_REG 0x04
+#define PCI_CAP_PCIE_ATS_CAP_INVALIDATE_QUEUE_DEPTH_MASK 0x1f
 #define PCI_CAP_PCIE_ATS_CNTL_REG 0x06
 #define PCI_CAP_PCIE_ATS_CNTL_STU_MASK 0x1f
 #define PCI_CAP_PCIE_ATS_CNTL_STU_SHIFT 0

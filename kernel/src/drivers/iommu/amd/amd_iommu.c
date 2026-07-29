@@ -292,6 +292,9 @@ amd_iommu_invalidate_all(struct amd_iommu *iommu)
                 amd_iommu_command_invalidate_iommu_all(&cmd);
                 amd_iommu_command_send(iommu, &cmd);
                 amd_iommu_command_wait(iommu);
+        } else {
+                print("amd_iommu: invalidate all not supported!\n");
+                /* TODO */
         }
 }
 
@@ -912,8 +915,6 @@ pci_device_to_dte_idx(struct pci_device *device)
 static void
 amd_iommu_device_setup_apply_settings(struct amd_iommu *iommu, struct device *device, u8 setting)
 {
-        struct pci_device *pci_device;
-
         if (setting & AMD_IOMMU_DEVICE_SETTING_INITPASS) {
                 amd_iommu_dte_update_one(device, AMD_IOMMU_DTE_INIT_PASS, 1);
         }
@@ -926,8 +927,7 @@ amd_iommu_device_setup_apply_settings(struct amd_iommu *iommu, struct device *de
                 amd_iommu_dte_update_one(device, AMD_IOMMU_DTE_NMI_PASS, 1);
         }
 
-        if ((((setting & AMD_IOMMU_DEVICE_SETTING_ATCPERMIT)) && iommu->features.ats_supported)
-            || (device->bus == &pci_bus && (pci_device = device->bus_data, pci_device->ats_supported))) {
+        if ((setting & AMD_IOMMU_DEVICE_SETTING_ATCPERMIT) && iommu->features.ats_supported) {
                 amd_iommu_dte_update_one(device, AMD_IOMMU_DTE_I, 1);
         }
 
@@ -962,6 +962,7 @@ amd_iommu_device_setup_pci(struct device *device)
         struct pci_device *pci_device = device->bus_data;
         struct amd_iommu_pci_device_fw_info *fw_info;
         struct amd_iommu_device_data *iommu_data;
+        struct amd_iommu_command_invalidate_iotlb_pages inval_iotlb_pages;
 
         if (amd_iommu->pci_info_all_info_present) {
                 fw_info = &amd_iommu->pci_info_all_info;
@@ -989,6 +990,27 @@ amd_iommu_device_setup_pci(struct device *device)
 
         if (fw_info->alias) {
                 amd_iommu_device_setup_apply_settings(amd_iommu, device, fw_info->setting);
+        }
+
+        if (pci_device->ats_supported && amd_iommu->features.ats_supported) {
+                iommu_data->has_iotlb = true;
+                iommu_data->inval_iotlb_queue_depth = pci_device->ats_queue_depth;
+                pci_ats_enable(pci_device);
+                amd_iommu_dte_update_one(device, AMD_IOMMU_DTE_I, 1);
+                amd_iommu_dte_commit(device);
+        }
+
+        if (pci_device->pasid_enabled && amd_iommu->features.gt_supported) {
+                pci_pasid_enable(pci_device);
+        }
+
+        if (iommu_data->has_iotlb) {
+                amd_iommu_command_invalidate_iotlb_pages(&inval_iotlb_pages,
+                        0, 0x8000000000000000ULL,
+                        iommu_data->dte_idx, iommu_data->inval_iotlb_queue_depth,
+                        false, 0);
+                amd_iommu_command_send(amd_iommu, &inval_iotlb_pages);
+                amd_iommu_command_wait(amd_iommu);
         }
 
         return 0;
@@ -1183,6 +1205,10 @@ invalidate_pages(struct iommu_dma_domain *dma_domain, unsigned long long dpstart
         struct amd_iommu *amd_iommu = iommu_to_amd_iommu(dma_domain->iommu);
         struct amd_iommu_dma_domain_data *dma_domain_data = iommu_dma_domain_to_amd(dma_domain);
         struct amd_iommu_command_invalidate_iommu_pages inval_iommu_pages;
+        struct amd_iommu_command_invalidate_iotlb_pages inval_iotlb_pages;
+        struct iommu_group *group;
+        struct device *device;
+        struct amd_iommu_device_data *iommu_data;
 
         /* To make things simple, but not too dumb, be generous with the range
          * to flush, by aligning it to a near power of 2. */
@@ -1200,9 +1226,25 @@ invalidate_pages(struct iommu_dma_domain *dma_domain, unsigned long long dpstart
                                                  invalidate_directories,
                                                  nested, pasid);
         amd_iommu_command_send(amd_iommu, &inval_iommu_pages);
-        amd_iommu_command_wait(amd_iommu);
 
-        /* TODO: invalidate remote IOTLBs */
+        /* Invalidate remote IOTLB */
+        for_each_dlist_entry(&dma_domain->iommu_groups, group_) {
+                group = dlist_entry(group_, struct iommu_group, dma_domain_node);
+                for_each_dlist_entry(&group->devices, device_) {
+                        device = dlist_entry(device_, struct device, iommu_group_node);
+                        iommu_data = device_to_amd_iommu_data(device);
+                        if (iommu_data->has_iotlb) {
+                                amd_iommu_command_invalidate_iotlb_pages(
+                                        &inval_iotlb_pages, dpstart, size,
+                                        iommu_data->dte_idx, iommu_data->inval_iotlb_queue_depth,
+                                        nested, pasid
+                                );
+                                amd_iommu_command_send(amd_iommu, &inval_iotlb_pages);
+                        }
+                }
+        }
+
+        amd_iommu_command_wait(amd_iommu);
 }
 
 

@@ -641,6 +641,24 @@ struct amd_iommu *amd_iommu_alloc(void);
 void amd_iommu_setup(struct amd_iommu *iommu);
 
 
+struct amd_iommu_command_completion_wait {
+        u32 store_addr_lo_bits;
+        u32 store_addr_hi_cmd;
+        u32 store_data_lo;
+        u32 store_data_hi;
+};
+
+
+static inline void
+amd_iommu_command_completion_wait(struct amd_iommu_command_completion_wait *cmd, u64 addr, u64 data,
+                                  bool store, bool interrupt, bool flush)
+{
+        cmd->store_addr_lo_bits = (addr & 0xfffffff8) | (store ? 1 : 0) | (interrupt ? 2 : 0) | (flush ? 4 : 0);
+        cmd->store_addr_hi_cmd = (0x01 << 28) | ((addr >> 32) & 0xffffffff);
+        cmd->store_data_lo = data & 0xffffffff;
+        cmd->store_data_hi = (data >> 32) & 0xffffffff;
+}
+
 struct amd_iommu_command_invalidate_devtab_entry {
         u16 device_id;
         u16 rsvd0;
@@ -667,8 +685,8 @@ struct amd_iommu_command_invalidate_iommu_pages {
         u16 domain_id;
         u8 rsdv0;
         u8 command;
-        u32 address_low_flags;
-        u32 address_high;
+        u32 address_lo_flags;
+        u32 address_hi;
 };
 
 
@@ -682,46 +700,71 @@ amd_iommu_command_invalidate_iommu_pages(struct amd_iommu_command_invalidate_iom
                                          bool nested, u32 pasid)
 {
         memset(cmd, 0, sizeof(*cmd));
-        if (nested) {
-                cmd->pasid = pasid;
-                cmd->address_low_flags |= 0x04; /* GN: guest/nested */
-        }
         cmd->domain_id = domain_id;
         cmd->command = 0x03 << 4;
-        cmd->address_low_flags |= (u32) address;
-        cmd->address_high = address >> 32;
+        cmd->address_lo_flags = (u32) address;
+        cmd->address_hi = address >> 32;
         if (size != PAGE_SIZE) {
-                cmd->address_low_flags |= 0x01; /* S: size */
+                cmd->address_lo_flags |= 0x01; /* S: size */
                 if (size <= 0x100000000) {
-                        cmd->address_low_flags |= ((size - 1) >> 1) & ~0xfffU;
+                        cmd->address_lo_flags |= ((size - 1) >> 1) & ~0xfffU;
                 } else {
-                        cmd->address_low_flags |= 0xffffffff << 12;
-                        cmd->address_high |= ((size - 0x100000000ULL - 1) >> 1);
+                        cmd->address_lo_flags |= 0xffffffff << 12;
+                        cmd->address_hi |= ((size - 0x100000000ULL - 1) >> 1);
                 }
         }
         if (invalidate_directories) {
-                cmd->address_low_flags |= 0x02; /* PDE: page directory entries */
+                cmd->address_lo_flags |= 0x02; /* PDE: page directory entries */
+        }
+        if (nested) {
+                cmd->pasid = pasid;
+                cmd->address_lo_flags |= 0x04; /* GN: guest/nested */
         }
 }
 
 
-struct amd_iommu_command_completion_wait {
-        u32 store_addr_lo_bits;
-        u32 store_addr_hi_cmd;
-        u32 store_data_lo;
-        u32 store_data_hi;
-};
+struct amd_iommu_command_invalidate_iotlb_pages {
+        u16 device_id;
+        u8 pasid_mid;
+        u8 maxpend;
+        u16 queue_id;
+        u8 pasid_lo;
+        u8 cmd_pasid_hi;
+        u32 address_lo_flags;
+        u32 address_hi;
+} __packed;
 
 
-static inline void
-amd_iommu_command_completion_wait(struct amd_iommu_command_completion_wait *cmd, u64 addr, u64 data,
-                                  bool store, bool interrupt, bool flush)
+/*
+ * - address must be aligned to size.
+ */
+static inline void amd_iommu_command_invalidate_iotlb_pages(struct amd_iommu_command_invalidate_iotlb_pages *cmd,
+                                                            u64 address, size_t size, u16 device_id,
+                                                            unsigned int maxpend,
+                                                            bool nested, unsigned int pasid)
 {
-        cmd->store_addr_lo_bits = (addr & 0xfffffff8) | (store ? 1 : 0) | (interrupt ? 2 : 0) | (flush ? 4 : 0);
-        cmd->store_addr_hi_cmd = (0x01 << 28) | ((addr >> 32) & 0xffffffff);
-        cmd->store_data_lo = data & 0xffffffff;
-        cmd->store_data_hi = (data >> 32) & 0xffffffff;
+        memset(cmd, 0, sizeof(*cmd));
+        cmd->device_id = device_id;
+        cmd->pasid_mid = (pasid >> 8) & 0xff;
+        cmd->maxpend = maxpend;
+        cmd->pasid_lo = pasid & 0xff;
+        cmd->cmd_pasid_hi = (0x04 << 4) | ((pasid >> 16) & 0x0f);
+        cmd->address_lo_flags = (u32) address;
+        cmd->address_hi = (u32) (address >> 32);
+        if (size != PAGE_SIZE) {
+                cmd->address_lo_flags |= 0x01; /* S: size */
+                if (size <= 0x100000000) {
+                        cmd->address_lo_flags |= ((size - 1) >> 1) & ~0xfffU;
+                } else {
+                        cmd->address_lo_flags |= 0xffffffff << 12;
+                        cmd->address_hi |= ((size - 0x100000000ULL - 1) >> 1);
+                }
+        }
+        if (nested) {
+                cmd->address_lo_flags |= 0x04;  /* GN: nested */
+        }
 }
+
 
 
 struct amd_iommu_command_invalidate_iommu_all {
@@ -743,8 +786,10 @@ amd_iommu_command_invalidate_iommu_all(struct amd_iommu_command_invalidate_iommu
 
 
 union amd_iommu_command {
-        struct amd_iommu_command_invalidate_devtab_entry invalidate_devtab_entry;
         struct amd_iommu_command_completion_wait completion_wait;
+        struct amd_iommu_command_invalidate_devtab_entry invalidate_devtab_entry;
+        struct amd_iommu_command_invalidate_iommu_pages invalidate_iommu_pages;
+        struct amd_iommu_command_invalidate_iotlb_pages invalidate_iotlb_pages;
         struct amd_iommu_command_invalidate_iommu_all invalidate_iommu_all;
 };
 
@@ -809,6 +854,8 @@ static_assert(sizeof(struct amd_iommu_dte) == 32);
 
 
 struct amd_iommu_device_data {
+        bool has_iotlb;
+        unsigned int inval_iotlb_queue_depth;
         unsigned int dte_idx;
         struct amd_iommu_dte dte_cur, dte_old;
 };
