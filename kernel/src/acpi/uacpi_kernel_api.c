@@ -461,6 +461,7 @@ uacpi_status
 uacpi_kernel_schedule_work(uacpi_work_type work_type, uacpi_work_handler work_handler,
                            uacpi_handle ctx)
 {
+        print("enqueuing work\n");
         return error_to_uacpi_status(acpi_work_enqueue(work_type, work_handler, ctx));
 }
 
@@ -470,5 +471,25 @@ uacpi_kernel_wait_for_work_completion(void)
 {
         acpi_work_barrier();
         return UACPI_STATUS_OK;
+}
+
+
+uacpi_interrupt_state
+uacpi_kernel_disable_interrupts(void)
+{
+        uacpi_interrupt_state state = arch_cpu_irqs_enabled();
+        
+        arch_cpu_irqs_disable();
+
+        return state;
+}
+
+
+void
+uacpi_kernel_restore_interrupts(uacpi_interrupt_state state)
+{
+        if (state) {
+                arch_cpu_irqs_enable();
+        }
 }
 
