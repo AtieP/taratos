@@ -406,5 +406,6 @@ task_idle_init(struct cpu *cpu)
         idle_task->sched = &idle_sched;
         idle_task->pid = -1;
         idle_task->task_state = TASK_RUNNABLE;
+        idle_task->runqueue = &cpu->runqueue;
 }
 
