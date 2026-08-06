@@ -125,6 +125,7 @@ typedef char sym_t[];
 #define ERROR_UNIMPLEMENTED 4
 #define ERROR_UNSUPPORTED   5
 #define ERROR_BUSY          6
+#define ERROR_NO_SPACE      7
 
 
 /* Todo: move this out from here */

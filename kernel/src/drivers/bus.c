@@ -19,6 +19,12 @@
 #include <drivers/bus.h>
 
 
+/**
+ * Initialize a bus.
+ * @param bus the bus
+ * @param name name of the bus
+ * @param bus_ops the bus operations
+ */
 void
 bus_init(struct bus *bus, const char *name, struct bus_ops *bus_ops)
 {
@@ -30,35 +36,33 @@ bus_init(struct bus *bus, const char *name, struct bus_ops *bus_ops)
 }
 
 
+/**
+ * Match unbounded devices to their drivers. The {@link bus} must be locked.
+ * @param bus the bus
+ */
 void
 bus_device_drivers_match(struct bus *bus)
 {
         struct device *device;
         struct driver *driver;
 
-        bus_lock(bus);
         for_each_bus_device(bus, device_) {
                 device = dlist_entry(device_, struct device, bus_node);
                 if (device->driver) {
                         continue;
                 }
-                spinlock(&device->lock);
                 for_each_bus_driver(bus, driver_) {
                         driver = dlist_entry(driver_, struct driver, bus_node);
                         if (bus->bus_ops->device_driver_match(device, driver)) {
                                 device->driver = driver;
                                 if (bus->bus_ops->device_setup(device) == 0) {
-                                        refcount_inc(&device->refcount);
-                                        spinlock(&driver->lock);
+                                        device->flags |= DEVICE_FLAG_BOUND;
                                         dlist_add_tail(&driver->devices, &device->driver_node);
-                                        spinunlock(&driver->lock);
                                 } else {
                                         device->driver = nullptr;
                                 }
                         }
                 }
-                spinunlock(&device->lock);
         }        
-        bus_unlock(bus);
 }
 

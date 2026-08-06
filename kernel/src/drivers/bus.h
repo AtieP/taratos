@@ -26,9 +26,17 @@
 struct device;
 struct driver;
 struct bus_ops {
-        /* The bus lock will be held. */
+        /**
+         * Determine whether the device is compatible with the driver.
+         */
         bool (*device_driver_match)(struct device *, struct driver *);
+
+        /**
+         * After the device is bound to a driver, initialize the device.
+         * @return 0 on success, error code on failure
+         */
         int (*device_setup)(struct device *);
+
         int (*device_remove)(struct device *);
 };
 
@@ -38,7 +46,14 @@ struct bus_ops {
 
 
 struct bus {
-        struct mutex lock;      /* Protects against HP */
+        /**
+         * Mutex protecting the state of the bus, and its device hierarchy.
+         * The mutex should be held in the following situations:
+         * - when it is necessary to traverse the device hierarchy
+         * - when setting up and removing devices
+         * - when inserting and removing drivers
+         */
+        struct mutex lock;
 
         const char *name;
         struct bus_ops *bus_ops;

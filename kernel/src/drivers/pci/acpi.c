@@ -129,9 +129,15 @@ pci_acpi_notify_handler(uacpi_handle, uacpi_namespace_node *acpi_node, uacpi_u64
 
         switch (value) {
                 case 0:
+                        /* Bus check */
+                        ret = pci_hotplug_request_acpi(PCI_ACPI_HOTPLUG, acpi_node, false);
+                        break;
+                case 1:
+                        /* Device check */
                         ret = pci_hotplug_request_acpi(PCI_ACPI_HOTPLUG, acpi_node, false);
                         break;
                 case 3:
+                        /* Eject request */
                         ret = pci_hotplug_request_acpi(PCI_ACPI_HOTUNPLUG, acpi_node, false);
                         break;
                 default:
@@ -171,23 +177,86 @@ static uacpi_iteration_decision
 pci_acpi_root_bridge_current_resource(void *ptr, uacpi_resource *resource)
 {
         struct pci_root_bridge *root_bridge = ptr;
-
-        /* TODO: read this information and store it, for BAR allocations */
-        /* TODO: take into account consumer/producer */
+        u64 min, max;
+        enum PCIResourceType type;
 
         switch (resource->type) {
-                case UACPI_RESOURCE_TYPE_IO:
-                        print("pci: Root bridge io %hx - %hx\n", resource->io.minimum, resource->io.maximum);
+                case UACPI_RESOURCE_TYPE_ADDRESS16:
+                        if (resource->address16.common.direction == UACPI_CONSUMER
+                            || (resource->address16.common.type != UACPI_RANGE_MEMORY
+                                && resource->address16.common.type != UACPI_RANGE_IO
+                                && resource->address16.common.type != UACPI_RANGE_BUS)) {
+                                goto cont;
+                        }
+
+                        if (resource->address16.common.type == UACPI_RANGE_BUS) {
+                                root_bridge->bus_min = resource->address16.minimum;
+                                root_bridge->bus_max = resource->address16.maximum;
+                                print("pci: Root bridge bus numbers %u-%u\n",
+                                      root_bridge->bus_min, root_bridge->bus_max);
+                                goto cont;
+                        }
+
+                        type = resource->address16.common.type == UACPI_RANGE_MEMORY
+                                   ? PCI_RESOURCE_MEM32 : PCI_RESOURCE_IO;
+                        min = resource->address16.minimum;
+                        max = resource->address16.maximum;
+
+                        print("pci: Root bridge %s resource %llx-%llx\n",
+                              type == PCI_RESOURCE_MEM32 ? "32-bit memory" : "IO",
+                              min, max);
+
                         break;
                 case UACPI_RESOURCE_TYPE_ADDRESS32:
-                        print("pci: Root bridge memory %x - %x\n", resource->address32.minimum, resource->address32.maximum);
+                        if (resource->address32.common.direction == UACPI_CONSUMER
+                            || resource->address32.common.type != UACPI_RANGE_MEMORY) {
+                                goto cont;
+                        }
+
+                        type = PCI_RESOURCE_MEM32;
+                        min = resource->address32.minimum;
+                        max = resource->address32.maximum;
+
+                        print("pci: Root bridge 32-bit memory resource %llx-%llx\n",
+                              min, max);
+
                         break;
                 case UACPI_RESOURCE_TYPE_ADDRESS64:
-                        print("pci: Root bridge memory %lx - %lx\n", resource->address64.minimum, resource->address64.maximum);
+                        if (resource->address64.common.direction == UACPI_CONSUMER
+                            || resource->address64.common.type != UACPI_RANGE_MEMORY) {
+                                goto cont;
+                        }
+
+                        type = PCI_RESOURCE_MEM64;
+                        min = resource->address64.minimum;
+                        max = resource->address64.maximum;
+
+                        print("pci: Root bridge 64-bit memory resource %llx-%llx\n",
+                              min, max);
+
                         break;
+                case UACPI_RESOURCE_TYPE_END_TAG:
+                        goto cont;
+                default:
+                        print("pci: Root bridge unknown resource type %u, skipping\n",
+                              resource->type);
+
+                        goto cont;
         }
 
-ret:
+        /* these type of entries can exist */
+        if (min == max) {
+                goto cont;
+        }
+
+        /* Treat 64 bit addresses below 4 GiB as 32-bit, for easiness of use later */
+        if (type == PCI_RESOURCE_MEM64 && max < 0x100000000ULL) {
+                type = PCI_RESOURCE_MEM32;
+        }
+
+        pci_root_bridge_resource_insert(root_bridge, type, min, max + 1 - min);
+
+cont:
         return UACPI_ITERATION_DECISION_CONTINUE;
 }
 

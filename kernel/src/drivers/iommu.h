@@ -43,7 +43,8 @@ struct iommu_ops {
         int (*device_check)(struct iommu *iommu, struct device *device);
 
         /**
-         * Set up a device.
+         * Set up a device. If the IOMMU group already belongs to an IOMMU
+         * domain, the device's settings must reflect it.
          * @param device the device
          * @return 0 on success, error code on failure
          */
@@ -55,6 +56,19 @@ struct iommu_ops {
          * @return 0 on success, error code on failure
          */
         int (*group_setup)(struct iommu_group *group);
+
+        /**
+         * Remove a device because of hotplug.
+         * @param device the device
+         */
+        void (*device_remove)(struct device *device);
+
+        /**
+         * Remove a group, because all the devices have been
+         * removed due to hotunplug.
+         * @param group the IOMMU group
+         */
+        void (*group_remove)(struct device *device);
 
         /**
          * @param iommu the IOMMU
@@ -164,7 +178,7 @@ struct iommu_group_resource {
 
 void iommu_group_p2p_resource_add(struct iommu_group *group, enum IOMMUGroupResourceType type, paddr_t start, paddr_t end);
 void iommu_group_p2p_resource_del(struct iommu_group *group, enum IOMMUGroupResourceType type, paddr_t start, paddr_t end);
-
+bool iommu_group_p2p_resource_match(struct iommu_group *group, enum IOMMUGroupResourceType type, paddr_t start);
 
 /**
  * An IOMMU DMA domain is a set of IOMMU groups that share the same DMA memory

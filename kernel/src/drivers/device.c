@@ -22,6 +22,10 @@
 #include <mm/mm.h>
 
 
+/**
+ * Initialize a device structure.
+ * @param device the device
+ */
 void
 device_init(struct device *device)
 {
@@ -29,10 +33,14 @@ device_init(struct device *device)
         spinlock_init(&device->lock);
         device->refcount = 1;
         device->node = &nodes[0]; /* This is true for most devices. */
-        dlist_init(&device->children_node);
+        dlist_init(&device->children);
 }
 
 
+/**
+ * Allocate and initialize a device structure.
+ * @return the device
+ */
 struct device *
 device_alloc(void)
 {
@@ -42,6 +50,12 @@ device_alloc(void)
 }
 
 
+/**
+ * Set the device's parent. The parent is not modified: it will be added as
+ * child in {@link device_insert}.
+ * @param child the device
+ * @param parent the parent device
+ */
 void
 device_parent_set(struct device *child, struct device *parent)
 {
@@ -49,6 +63,11 @@ device_parent_set(struct device *child, struct device *parent)
 }
 
 
+/**
+ * Get the parent device of a device.
+ * @param child the device
+ * @return the parent device (or nullptr if none)
+ */
 struct device *
 device_parent_get(struct device *child)
 {
@@ -56,6 +75,12 @@ device_parent_get(struct device *child)
 }
 
 
+/**
+ * Set the device to a bus. The device will be added to the bus in {@link device_insert}.
+ * After this, {@link device.bus_data} will depend on {@link bus}.
+ * @param device the device
+ * @param bus the bus
+ */
 void
 device_bus_set(struct device *device, struct bus *bus)
 {
@@ -63,6 +88,11 @@ device_bus_set(struct device *device, struct bus *bus)
 }
 
 
+/**
+ * Set the name of a device. The string will be duplicated.
+ * @param device the device
+ * @param name name of the device
+ */
 void
 device_name_set(struct device *device, const char *name)
 {
@@ -71,6 +101,11 @@ device_name_set(struct device *device, const char *name)
 }
 
 
+/**
+ * Get the memory node closest to a device.
+ * @param device the device
+ * @return the memory node
+ */
 struct node *
 device_node_get(struct device *device)
 {
@@ -78,6 +113,11 @@ device_node_get(struct device *device)
 }
 
 
+/**
+ * Set the memory node closest to the device.
+ * @param device the device
+ * @param node_id the node ID
+ */
 void
 device_node_set(struct device *device, unsigned int node_id)
 {
@@ -89,6 +129,12 @@ device_node_set(struct device *device, unsigned int node_id)
 }
 
 
+/**
+ * Set the memory node closest to the device, based on the node hardware ID
+ * (e.g. the only retrieved by ACPI's _PXM method)
+ * @param device the device
+ * @param node_id the node ID
+ */
 void
 device_node_set_by_hwid(struct device *device, u32 hw_node_id)
 {
@@ -101,6 +147,12 @@ device_node_set_by_hwid(struct device *device, u32 hw_node_id)
 }
 
 
+/**
+ * Add a device as belonging to an IOMMU group. This function must be called
+ * after {@limk device_insert}.
+ * @param device the device
+ * @param iommu_group the IOMMU group
+ */
 void
 device_iommu_group_set(struct device *device, struct iommu_group *iommu_group)
 {
@@ -112,6 +164,11 @@ device_iommu_group_set(struct device *device, struct iommu_group *iommu_group)
 }
 
 
+/**
+ * Get the IOMMU group of a device.
+ * @param device the device
+ * @return {@link iommu_group}, or nullptr if none.
+ */
 struct iommu_group *
 device_iommu_group_get(struct device *device)
 {
@@ -119,11 +176,11 @@ device_iommu_group_get(struct device *device)
 }
 
 
-/*
- * Assumes @device->bus.lock is taken.
- * The reason for this is because usually, during device initialization,
- * it is necessary to block the bus in order to not conflict with hotplug
- * and possibly other concurrent enumerations.
+/**
+ * Register a freshly created device. The device will be added as a child of its
+ * parent, and will be added to the list of devices for its bus.
+ * The device's {@link device.bus} mutex must be held.
+ * @param device the device 
  */
 void
 device_insert(struct device *device)
@@ -133,7 +190,7 @@ device_insert(struct device *device)
 
         if (parent) {
                 spinlock(&parent->lock);
-                dlist_add_tail(&parent->children_node, &device->siblings_node);
+                dlist_add_tail(&parent->children, &device->siblings_node);
                 spinunlock(&parent->lock);
         }
 
@@ -143,6 +200,13 @@ device_insert(struct device *device)
 }
 
 
+/**
+ * Remove a device. The device will be removed from the list of children of its
+ * parent, from the list of devices of its IOMMU group, from the list of devices
+ * of the driver it is bound to, and from the list of devices of its bus.
+ * NOTE: no destructor/exit functions are called, and the device is not freed.
+ * @param device the device
+ */
 void
 device_remove(struct device *device)
 {
@@ -175,6 +239,30 @@ device_remove(struct device *device)
         }
 
         dlist_del(&device->bus_node);
+}
+
+
+/**
+ * Determine whether the device and all of its descendants can be removed.
+ * The device's {@link bus} mutex must be held.
+ * @param device the device
+ * @return true if removable, false otherwise
+ */
+bool
+device_removable(struct device *device)
+{
+        bool unremovable = device->flags & DEVICE_FLAGS_NOT_REMOVABLE;
+
+        for_each_device_child(device, dev_) {
+                if (unremovable) {
+                        break;
+                }
+                device = dlist_entry(dev_, struct device, siblings_node);
+                unremovable = (device->flags & DEVICE_FLAGS_NOT_REMOVABLE)
+                              || device_removable(device);
+        }
+
+        return !unremovable;
 }
 
 

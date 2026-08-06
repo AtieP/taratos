@@ -143,8 +143,22 @@ pci_hotplug_request_acpi_find_device(struct pci_hotplug_request *hotplug_request
                     : hotplug_request->acpi_node;
 
         path = uacpi_namespace_node_generate_absolute_path(acpi_node);
+find:
         pci_device = pci_device_find_by_acpi_node(acpi_node);
         if (!pci_device) {
+                if (hotplug_request->type == PCI_ACPI_HOTPLUG) {
+                        /**
+                         * For hotplug requests, we are interested in a starting
+                         * point.
+                         * If we can't find the PCI device associated to the
+                         * ACPI node, then try to find a parent.
+                         */
+                        if (acpi_node != uacpi_namespace_root()) {
+                                acpi_node = uacpi_namespace_node_parent(acpi_node);
+                                goto find;
+                        }
+                }
+
                 print("pci: could not find PCI device for ACPI node %s for %s\n",
                       path, str);
                 uacpi_free_absolute_path(path);
@@ -162,7 +176,13 @@ pci_hotplug_request_acpi_find_device(struct pci_hotplug_request *hotplug_request
 static int
 pci_hotplug_request_do_hotplug(struct pci_hotplug_request *hotplug_request)
 {
-        /* TODO */
+        struct pci_device *pci_device = hotplug_request->pci_device;
+
+        pci_enumerate_bus(pci_sbdf_seg(pci_device->address),
+                          pci_sbdf_bus(pci_device->address));
+
+        bus_device_drivers_match(&pci_bus);
+
         return 0;
 }
 
@@ -226,9 +246,6 @@ pci_hotplug_request_process(void *ptr)
         switch (hotplug_request->type) {
                 case PCI_ACPI_HOTUNPLUG:
                         err = pci_hotplug_request_begin_acpi_hotunplug(hotplug_request);
-                        break;
-                default:
-                        err = -ERROR_UNIMPLEMENTED;
                         break;
         }
         if (err) {

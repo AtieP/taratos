@@ -37,6 +37,7 @@ pci_assign_function_bars_to_iommu_group(struct pci_device *pci_device)
         struct iommu_group *iommu_group = pci_device->device->iommu_group;
         struct pci_bar *bar;
         unsigned int i;
+        enum IOMMUGroupResourceType type;
 
         /*
          * In an IOMMU group with multiple functions and devices, P2P is possible
@@ -47,10 +48,15 @@ pci_assign_function_bars_to_iommu_group(struct pci_device *pci_device)
 
         for (i = 0; i < pci_device->bars_nr; i++) {
                 bar = &pci_device->bars[i];
-                if (bar->type != PCI_BAR_UNKNOWN) {
-                        iommu_group_p2p_resource_add(iommu_group,
-                                pci_bar_type_is_io(bar->type) ? IOMMU_GROUP_RESOURCE_IO : IOMMU_GROUP_RESOURCE_MEM,
-                                bar->base, bar->base + bar->size
+                if (bar->type != PCI_BAR_UNKNOWN && bar->base != 0) {
+                        type = pci_bar_type_is_io(bar->type) ? IOMMU_GROUP_RESOURCE_IO : IOMMU_GROUP_RESOURCE_MEM;
+
+                        if (iommu_group_p2p_resource_match(iommu_group, type, bar->base)) {
+                                continue;
+                        }
+
+                        iommu_group_p2p_resource_add(iommu_group, type,
+                                                     bar->base, bar->base + bar->size
                         );
                 }
         }
@@ -177,7 +183,6 @@ pci_iommu_group_setup_function(struct pci_device *pci_device, struct iommu_group
          * https://elixir.bootlin.com/linux/v7.0.11/source/drivers/pci/quirks.c#L5089
          */
 
-
         pci_device->function_acs = pci_function_acs_supported(pci_device);
         if (pci_device->function_acs) {
                 pci_function_acs_configure(pci_device);
@@ -206,17 +211,17 @@ pci_iommu_group_setup_function(struct pci_device *pci_device, struct iommu_group
 }
 
 
-static void
-pci_ats_pasid_setup(struct pci_device *pci_device)
+/**
+ * Read the ATS and PASID data of the PCI device, during creation.
+ * @param pci_device the PCI device
+ */
+void
+pci_device_create_cfg_read_ats_pasid_data(struct pci_device *pci_device)
 {
         struct pci_capability *ats_cap = pci_device_find_extended_capability(pci_device, PCI_CAP_PCIE_ATS_CAP),
                               *pasid_cap = pci_device_find_extended_capability(pci_device, PCI_CAP_PCIE_PASID_CAP);
         u16 cap;
         unsigned int ats_queue_depth;
-
-        if (pci_device->iommu_setup) {
-                return; /* If not set, it will be later */
-        }
 
         if (ats_cap) {
                 pci_device->ats_supported = true;
@@ -240,21 +245,27 @@ pci_ats_pasid_setup(struct pci_device *pci_device)
 }
 
 
+/**
+ * Set up the IOMMU group for a PCI device.
+ * @param pci_device the PCI device. Must be a master function (function 0).
+ */
 void
 pci_iommu_group_setup(struct pci_device *pci_device)
 {
         struct iommu_group *shared_group = nullptr;
 
-        pci_ats_pasid_setup(pci_device);
         pci_iommu_group_setup_function(pci_device, &shared_group);
         for_each_dlist_entry(&pci_device->functions, function_) {
-                pci_ats_pasid_setup(pci_device);
                 pci_iommu_group_setup_function(dlist_entry(function_, struct pci_device, functions_node),
                                                &shared_group);
         }
 }
 
 
+/**
+ * Enable ATS for a PCI device.
+ * @param pci_device the PCI device
+ */
 void
 pci_ats_enable(struct pci_device *pci_device)
 {
@@ -273,6 +284,10 @@ pci_ats_enable(struct pci_device *pci_device)
 }
 
 
+/**
+ * Disable ATS for a PCI device.
+ * @param pci_device the PCI device
+ */
 void
 pci_ats_disable(struct pci_device *pci_device)
 {
@@ -289,6 +304,11 @@ pci_ats_disable(struct pci_device *pci_device)
 }
 
 
+/**
+ * Allow a device to send requests with the PASID tag. The Execute and Supervisor
+ * features will be enabled, if supported.
+ * @param pci_device the PCI device
+ */
 void
 pci_pasid_enable(struct pci_device *pci_device)
 {
@@ -311,6 +331,10 @@ pci_pasid_enable(struct pci_device *pci_device)
 }
 
 
+/**
+ * Disallow a device from sending requests with the PASID tag.
+ * @param pci_device the PCI device
+ */
 void
 pci_pasid_disable(struct pci_device *pci_device)
 {

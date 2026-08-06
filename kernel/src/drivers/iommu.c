@@ -133,6 +133,22 @@ iommu_group_p2p_resource_del(struct iommu_group *group, enum IOMMUGroupResourceT
 }
 
 
+bool
+iommu_group_p2p_resource_match(struct iommu_group *group, enum IOMMUGroupResourceType type, paddr_t start)
+{
+        struct iommu_group_resource *res;
+
+        for_each_dlist_entry(&group->p2p_resources, res_) {
+                res = dlist_entry(res_, struct iommu_group_resource, node);
+                if (res->type == type && res->start == start) {
+                        return true;
+                }
+        }
+
+        return false;
+}
+
+
 /**
  * Create a DMA domain. Use {@link iommu_dma_domain_group_add} to associate
  * IOMMU groups with this domain, and {@link iommu_dma_domain_group_del} to

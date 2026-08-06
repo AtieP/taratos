@@ -461,7 +461,6 @@ uacpi_status
 uacpi_kernel_schedule_work(uacpi_work_type work_type, uacpi_work_handler work_handler,
                            uacpi_handle ctx)
 {
-        print("enqueuing work\n");
         return error_to_uacpi_status(acpi_work_enqueue(work_type, work_handler, ctx));
 }
 

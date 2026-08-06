@@ -26,6 +26,20 @@
 #include <drivers/iommu.h>
 
 
+/** Device is bound to a driver */
+#define DEVICE_FLAG_BOUND (1 << 0)
+
+/** Device is assigned to a virtual machine */
+#define DEVICE_FLAG_VM_ASSIGNED (1 << 1)
+
+/** Device cannot be hotunplugged */
+#define DEVICE_FLAG_NOT_HOTUNPLUGGABLE (1 << 2)
+
+/** Device cannot be removed under these circumstances */
+#define DEVICE_FLAGS_NOT_REMOVABLE (DEVICE_FLAG_BOUND | DEVICE_FLAG_VM_ASSIGNED \
+                                    | DEVICE_FLAG_NOT_HOTUNPLUGGABLE)
+
+
 struct device {
         spinlock_t lock;
         char *name;
@@ -38,7 +52,7 @@ struct device {
         struct node *node;
 
         struct dlist_node bus_node;
-        struct dlist_node children_node;
+        struct dlist_node children;
         struct dlist_node siblings_node;
         struct dlist_node devices_node;
         struct dlist_node driver_node;
@@ -48,6 +62,8 @@ struct device {
 
         bool iommu_private_initialized;
         void *iommu_private_data;
+
+        unsigned int flags;
 
         void *bus_data;
 };
@@ -71,5 +87,7 @@ struct iommu_group *device_iommu_group_get(struct device *device);
 void device_insert(struct device *device);
 void device_remove(struct device *device);
 
-#define for_each_device_child(device, child) for_each_dlist_entry(&(device)->children_node, child)
+bool device_hotunpluggable(struct device *device);
+
+#define for_each_device_child(device, child) for_each_dlist_entry(&(device)->children, child)
 

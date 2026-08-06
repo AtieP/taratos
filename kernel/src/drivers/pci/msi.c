@@ -176,6 +176,17 @@ struct irq_controller pci_msi_controller = {
 };
 
 
+/**
+ * Register a contiguous amount of MSI vectors of a PCI device in the IRQ subsystem.
+ * Use {@link pci_msi_vectors_capable} to retrieve the maximum amount of vectors
+ * available, and {@link pci_msi_vectors_request} to allow the device to use those.
+ * Later, use {@link irq_register} to set up handlers.
+ * @param pci_device the PCI device
+ * @param vectors_requested the amount of vectors requested (not necessary to be
+ *                          a power of 2)
+ * @return A positive integer, functioning as an IRQ number base, which can be
+ *         later used with the IRQ functions. Negative integer on failure.
+ */
 int
 pci_msi_irqs_register(struct pci_device *pci_device, unsigned int vectors_requested)
 {
@@ -224,6 +235,11 @@ pci_msi_init(void)
 }
 
 
+/**
+ * Retrieve the amount of MSIs supported for a device.
+ * @param pci_device the PCI device
+ * @return 0 if MSIs are not supported, or the amount of MSIs
+ */
 int
 pci_msi_vectors_capable(struct pci_device *pci_device)
 {
@@ -235,6 +251,14 @@ pci_msi_vectors_capable(struct pci_device *pci_device)
 }
 
 
+/**
+ * Enable a given amount of MSI vectors.
+ * @param pci_device the PCI device
+ * @param vectors the amount of vectors. Must be a power of two, and less
+ *                than or equal to {@link pci_msi_vectors_capable}
+ * @return 0 on success, -ERROR_INVALID value if MSI is not applicable for device,
+ *         or the amount is invalid
+ */
 int
 pci_msi_vectors_request(struct pci_device *pci_device, unsigned int vectors)
 {
@@ -314,6 +338,10 @@ pci_msix_irq_register(struct pci_device *pci_device, unsigned int vector)
         if (!pci_device->msix_supported || pci_device->msi_enabled) {
                 return -ERROR_INVALID_VALUE;
         }
+
+        /* TODO */
+
+        return -ERROR_UNIMPLEMENTED;
 }
 
 
